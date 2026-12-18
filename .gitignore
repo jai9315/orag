@@ -27,3 +27,4 @@ dist/
 # IDE files
 .vscode/
 .idea/
+.venv/

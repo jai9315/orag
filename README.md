@@ -1,7 +1,7 @@
-# Multimodal Offline RAG System
-### SIH25231 — Offline Multimodal Intelligence Assistant
+# ORAG
+### Offline & Hybrid Retrieval-Augmented Generation
 
-Fully offline AI knowledge assistant. No internet required during inference.  
+In local mode, inference runs offline. Cloud mode uses Groq and Gemini APIs.
 Supports: **PDF · DOCX · Images (OCR) · Audio/Voice (Whisper STT)**
 
 ---
@@ -152,3 +152,26 @@ multimodal-rag/
 
 **8GB RAM pressure**  
 → Don't upload audio and large PDFs simultaneously. Process sequentially.
+
+## ORAG cloud deployment
+
+The default remains `DEPLOY_MODE=local`: run the existing Ollama, API and UI
+setup above. For a single-process deployment, install `requirements-cloud.txt`,
+set `DEPLOY_MODE=cloud`, `GROQ_API_KEY`, and `GEMINI_API_KEY`, then run
+`python app.py`. `PORT` defaults to 7860 and `GROQ_MODEL` defaults to
+`openai/gpt-oss-20b`. The included Dockerfile and `render.yaml` provide a
+Render blueprint; configure the two keys in Render. `huggingface-hub<1` is
+pinned for Gradio 4.44 compatibility. Cloud mode sends document chunks and
+queries to Gemini, conversation context to Groq, and audio to Groq; it skips
+the local reranker. Health reports key presence, not provider connectivity.
+
+**Security and persistence:** `ORAG_AUTH=user:password` protects the mounted
+Gradio interface only. The original API endpoints remain public, including
+upload, query, list and delete, so do not expose sensitive documents or treat
+this as API authentication. Deploy behind an authenticated gateway for
+private use. Render Free's filesystem is ephemeral: uploads and indexes are
+lost on restart/redeploy. The JSON vector store loads vectors in memory and has
+no corpus or file-size limit; under-512 MB operation is not guaranteed for
+large corpora or OCR/audio processing. Free API quotas, supported formats and
+provider availability apply. The `/terms` and `/privacy` notices are drafts:
+an operator must publish legally reviewed, deployment-specific policies.

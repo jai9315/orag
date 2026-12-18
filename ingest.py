@@ -3,15 +3,18 @@ ingest.py — Multimodal file ingestion pipeline
 Handles: PDF, DOCX, Images (OCR), Audio (Whisper STT)
 """
 
+import os
+
 import fitz                          # PyMuPDF
 import docx
-import whisper
 import pytesseract
 from PIL import Image
 from pathlib import Path
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-# ── Whisper model (loaded once, reused) ──────────────────────────────────────
+DEPLOY_MODE = os.getenv("DEPLOY_MODE", "local").lower()
+
+# ── Whisper model (loaded once, reused; local mode only) ─────────────────────
 # "base" = good balance of speed/accuracy on 4GB VRAM
 # Switch to "tiny" if RAM is tight during multi-file ingestion
 _whisper_model = None
@@ -19,6 +22,7 @@ _whisper_model = None
 def _get_whisper():
     global _whisper_model
     if _whisper_model is None:
+        import whisper  # lazy: cloud mode must run without PyTorch/whisper
         print("[Whisper] Loading model (base)...")
         _whisper_model = whisper.load_model("base")
     return _whisper_model
@@ -79,7 +83,23 @@ def extract_image(filepath: str) -> str:
 
 
 def extract_audio(filepath: str) -> str:
-    """Transcribe audio using Whisper offline."""
+    """Transcribe audio. Local: Whisper offline. Cloud: Groq Whisper API."""
+    if DEPLOY_MODE == "cloud":
+        import httpx
+
+        key = os.getenv("GROQ_API_KEY", "").strip()
+        if not key:
+            raise RuntimeError("GROQ_API_KEY is not configured. Set it to use cloud mode.")
+        with open(filepath, "rb") as f:
+            resp = httpx.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {key}"},
+                files={"file": (Path(filepath).name, f)},
+                data={"model": "whisper-large-v3-turbo"},
+                timeout=300,
+            )
+        resp.raise_for_status()
+        return resp.json()["text"].strip()
     model = _get_whisper()
     result = model.transcribe(filepath, fp16=False)   # fp16=False → safer on mixed hardware
     return result["text"].strip()
