@@ -7,8 +7,8 @@ import shutil
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
-from typing import Any
 
 import ingest
 import vectorstore
@@ -17,7 +17,9 @@ import retrieval
 import llm as llm_module
 import highlight as hl
 
-app = FastAPI(title="Multimodal Offline RAG", version="3.0.0")
+DEPLOY_MODE = os.getenv("DEPLOY_MODE", "local").lower()
+
+app = FastAPI(title="ORAG", version="3.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"],
                   allow_methods=["*"], allow_headers=["*"])
 
@@ -54,20 +56,36 @@ class QueryResponse(BaseModel):
 
 @app.get("/health")
 def health():
-    ollama_ok, models = llm_module.check_ollama()
+    llm_ok, models = llm_module.check_llm()
     return {
         "status": "ok",
-        "ollama_running": ollama_ok,
-        "available_models": models if ollama_ok else [],
+        "deploy_mode": DEPLOY_MODE,
+        "ollama_running": llm_ok,
+        "llm_running": llm_ok,
+        "available_models": models if llm_ok else [],
         "vectorstore": vectorstore.get_stats(),
         "bm25": bm25_index.get_bm25().stats(),
     }
 
 
+@app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
+def terms():
+    return legal_page("Terms of Service", "This deployment has not published approved terms. The operator must provide terms before offering this service. Do not upload material unless you have permission to process it. Outputs may be incorrect and should be independently checked.")
+
+
+@app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
+def privacy():
+    return legal_page("Privacy Policy", "This is a technical notice, not an operator-approved privacy policy. The operator must publish a complete policy and contact details. Uploaded files and indexes are stored on the server. In cloud mode document text and questions are sent to Gemini and Groq for processing; audio is sent to Groq. Do not submit sensitive information without authorization. The operator controls retention and access.")
+
+
+def legal_page(title, body):
+    return f"""<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} | ORAG</title><body style="font:16px/1.7 system-ui;background:#f2f0e9;color:#222c29;max-width:44rem;margin:4rem auto;padding:0 1.5rem"><nav><a href="/">ORAG home</a> / <a href="/terms">Terms</a> / <a href="/privacy">Privacy</a></nav><main><h1>{title}</h1><p>{body}</p></main></body></html>"""
+
+
 # ── Upload ────────────────────────────────────────────────────────────────────
 
 @app.post("/upload")
-async def upload_file(file: UploadFile = File(...), overwrite: bool = Query(False)):
+def upload_file(file: UploadFile = File(...), overwrite: bool = Query(False)):
     ext = Path(file.filename).suffix.lower()
     if ext not in ingest.SUPPORTED_FORMATS:
         raise HTTPException(400, f"Unsupported: {ext}")
@@ -129,7 +147,7 @@ def query_documents(req: QueryRequest):
         num_sources=result["num_sources"],
         model=result["model"],
         retrieved_chunks=highlighted_chunks,
-        retrieval_mode="hybrid+reranker" if req.use_reranker else "hybrid",
+        retrieval_mode="hybrid+reranker" if req.use_reranker and any("rerank_score" in c for c in chunks) else "hybrid",
         updated_history=result["updated_history"],
     )
 

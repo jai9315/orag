@@ -1,18 +1,22 @@
 """
-llm.py — Offline LLM via Ollama REST API  (v3 — conversation memory)
+llm.py — LLM via Ollama (local) or Groq (cloud), with conversation memory
 
-Switches from /api/generate (stateless) to /api/chat (multi-turn).
-History is passed as a messages list — Ollama handles the context window.
+Local mode (DEPLOY_MODE=local, default): Ollama /api/chat on localhost.
+Cloud mode (DEPLOY_MODE=cloud): Groq OpenAI-compatible chat completions.
+History is passed as a messages list in both modes.
 """
 
 import httpx
 import json
 import os
 
+DEPLOY_MODE   = os.getenv("DEPLOY_MODE", "local").lower()
 OLLAMA_BASE   = os.getenv("OLLAMA_BASE", "http://localhost:11434")
 DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
+GROQ_BASE     = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_MODEL    = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 MAX_HISTORY   = 6     # Keep last 6 turns (3 Q+A pairs) — safe for 4GB VRAM
-MAX_CTX       = 4096  # Context window tokens
+MAX_CTX       = 4096  # Context window tokens (local Ollama)
 
 # ── System prompt ─────────────────────────────────────────────────────────────
 RAG_SYSTEM_PROMPT = """You are an intelligent offline assistant with memory of this conversation.
@@ -32,16 +36,28 @@ CONTEXT_TEMPLATE = """Relevant document context:
 Question: {question}"""
 
 
-# ── Ollama helpers ────────────────────────────────────────────────────────────
+# ── Health helpers ────────────────────────────────────────────────────────────
 
-def check_ollama() -> tuple[bool, list[str]]:
+def check_llm() -> tuple[bool, list[str]]:
+    """Unified health check. Local: Ollama tags. Cloud: Groq key configured."""
+    if DEPLOY_MODE == "cloud":
+        key = os.getenv("GROQ_API_KEY", "").strip()
+        if key:
+            return True, [GROQ_MODEL]
+        print("[LLM] Cloud mode: GROQ_API_KEY not configured")
+        return False, []
     try:
-        resp  = httpx.get(f"{OLLAMA_BASE}/api/tags", timeout=5)
+        resp = httpx.get(f"{OLLAMA_BASE}/api/tags", timeout=5)
         models = [m["name"] for m in resp.json().get("models", [])]
         return True, models
     except Exception as e:
         print(f"[Ollama] Health check failed: {e}")
         return False, []
+
+
+def check_ollama() -> tuple[bool, list[str]]:
+    """Backward-compatible alias for check_llm (api.py and older callers)."""
+    return check_llm()
 
 
 # ── Context builder ───────────────────────────────────────────────────────────
@@ -67,11 +83,30 @@ def trim_history(history: list[dict], max_turns: int = MAX_HISTORY) -> list[dict
     """
     if len(history) <= max_turns:
         return history
-    # Trim from front, keep pairs (user+assistant)
     trim = len(history) - max_turns
-    # Round up to even to keep pairs
     trim = trim + (trim % 2)
     return history[trim:]
+
+
+def _generate_cloud(messages: list[dict], model: str) -> str:
+    """Call Groq OpenAI-compatible chat completions. Raises on failure."""
+    key = os.getenv("GROQ_API_KEY", "").strip()
+    if not key:
+        return "GROQ_API_KEY is not configured. Set it in the environment to use cloud mode."
+    resp = httpx.post(
+        GROQ_BASE,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        json={
+            "model": model,
+            "messages": messages,
+            "temperature": 0.1,
+            "max_tokens": 512,
+            "top_p": 0.9,
+        },
+        timeout=120,
+    )
+    resp.raise_for_status()
+    return resp.json()["choices"][0]["message"]["content"].strip()
 
 
 # ── Main generation (multi-turn) ──────────────────────────────────────────────
@@ -90,12 +125,15 @@ def generate(
         chunks:   Retrieved chunks from hybrid_search()
         history:  List of {"role": "user"/"assistant", "content": "..."} dicts
                   from previous turns. Pass None or [] for first question.
-        model:    Ollama model name
+        model:    Ollama model name (local) or ignored in cloud (GROQ_MODEL used)
 
     Returns:
         {answer, model, sources, num_sources, updated_history}
     """
     history = history or []
+
+    if DEPLOY_MODE == "cloud":
+        model = GROQ_MODEL
 
     if not chunks:
         answer = (
@@ -115,43 +153,49 @@ def generate(
     context = build_context(chunks)
     user_msg = CONTEXT_TEMPLATE.format(context=context, question=question)
 
-    # Build message list: system + trimmed history + current user message
     messages = (
-        [{"role": "system", "content": RAG_SYSTEM_PROMPT}]
+        [{"role": "system", "content": RAG_SYSTEM_PROMPT.replace("offline assistant", "assistant") if DEPLOY_MODE == "cloud" else RAG_SYSTEM_PROMPT}]
         + trim_history(history)
         + [{"role": "user", "content": user_msg}]
     )
 
-    try:
-        resp = httpx.post(
-            f"{OLLAMA_BASE}/api/chat",
-            json={
-                "model":    model,
-                "messages": messages,
-                "stream":   False,
-                "options": {
-                    "temperature": 0.1,
-                    "num_predict": 512,
-                    "num_ctx":     MAX_CTX,
-                    "top_p":       0.9,
+    if DEPLOY_MODE == "cloud":
+        try:
+            answer = _generate_cloud(messages, model)
+        except httpx.ConnectError:
+            answer = "Cannot connect to Groq. Check your network and GROQ_API_KEY."
+        except Exception as e:
+            answer = f"LLM error: {str(e)}"
+    else:
+        try:
+            resp = httpx.post(
+                f"{OLLAMA_BASE}/api/chat",
+                json={
+                    "model":    model,
+                    "messages": messages,
+                    "stream":   False,
+                    "options": {
+                        "temperature": 0.1,
+                        "num_predict": 512,
+                        "num_ctx":     MAX_CTX,
+                        "top_p":       0.9,
+                    },
                 },
-            },
-            timeout=120,
-        )
-        resp.raise_for_status()
-        answer = resp.json()["message"]["content"].strip()
+                timeout=120,
+            )
+            resp.raise_for_status()
+            answer = resp.json()["message"]["content"].strip()
 
-    except httpx.ConnectError:
-        answer = (
-            "⚠️ Cannot connect to Ollama.\n"
-            f"  Run: ollama run {model}"
-        )
-    except Exception as e:
-        answer = f"⚠️ LLM error: {str(e)}"
+        except httpx.ConnectError:
+            answer = (
+                "Cannot connect to Ollama.\n"
+                f"  Run: ollama run {model}"
+            )
+        except Exception as e:
+            answer = f"LLM error: {str(e)}"
 
     sources = list({c["source"] for c in chunks})
 
-    # Append this turn to history (store original question, not context-padded version)
     updated_history = trim_history(
         history
         + [{"role": "user",      "content": question},
@@ -178,8 +222,12 @@ def generate_streaming(
     """
     Streaming generator — yields (token, updated_history) tuples.
     updated_history is None on each token except the final one.
+    In cloud mode, falls back to a single non-streaming Groq call.
     """
     history = history or []
+
+    if DEPLOY_MODE == "cloud":
+        model = GROQ_MODEL
 
     if not chunks:
         msg = "No relevant documents found. Please upload files first."
@@ -189,11 +237,16 @@ def generate_streaming(
         )
         return
 
+    if DEPLOY_MODE == "cloud":
+        result = generate(question, chunks, history, model)
+        yield result["answer"], result["updated_history"]
+        return
+
     context  = build_context(chunks)
     user_msg = CONTEXT_TEMPLATE.format(context=context, question=question)
 
     messages = (
-        [{"role": "system", "content": RAG_SYSTEM_PROMPT}]
+        [{"role": "system", "content": RAG_SYSTEM_PROMPT.replace("offline assistant", "assistant") if DEPLOY_MODE == "cloud" else RAG_SYSTEM_PROMPT}]
         + trim_history(history)
         + [{"role": "user", "content": user_msg}]
     )
@@ -221,11 +274,11 @@ def generate_streaming(
                     break
 
     except httpx.ConnectError:
-        err = f"\n\n⚠️ Ollama not running. Start: ollama run {model}"
+        err = f"\n\nOllama not running. Start: ollama run {model}"
         yield err, None
         full_answer += err
     except Exception as e:
-        err = f"\n\n⚠️ Error: {e}"
+        err = f"\n\nError: {e}"
         yield err, None
         full_answer += err
 

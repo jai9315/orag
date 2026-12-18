@@ -7,14 +7,29 @@ ui.py — Gradio frontend v4 (NotebookLM-style 3-pane workspace)
 """
 
 import os
+import html
 import gradio as gr
 import httpx
 from pathlib import Path
 
 API_BASE = os.getenv("RAG_API_BASE", "http://localhost:8000")
+DEPLOY_MODE = os.getenv("DEPLOY_MODE", "local").lower()
+
+def get_auth():
+    value = os.getenv("ORAG_AUTH", "")
+    if not value:
+        return None
+    user, sep, password = value.partition(":")
+    if not sep or not user or not password:
+        raise ValueError("ORAG_AUTH must be in user:password format")
+    return (user, password)
+
+SKELETON = ('<div role="status" aria-live="polite" class="loading-state">'
+            'Searching documents and generating an answer'
+            '<div class="skeleton"></div><div class="skeleton short"></div></div>')
 
 EVIDENCE_PLACEHOLDER = (
-    '<div style="color:#475569;font-size:13px;padding:8px 2px;">'
+    '<div style="color:#53645b;font-size:13px;padding:8px 2px;">'
     "Relevant passages will appear here after a query.</div>"
 )
 
@@ -27,7 +42,7 @@ def api_health():
         r = httpx.get(f"{API_BASE}/health", timeout=5)
         d = r.json()
         online = bool(d.get("ollama_running"))
-        dot_color = "#4ade80" if online else "#f87171"
+        dot_color = "#315b49" if online else "#9c4535"
         label = "Online" if online else "Offline"
         chunks = d["vectorstore"]["total_chunks"]
         files = d["vectorstore"]["total_files"]
@@ -35,16 +50,16 @@ def api_health():
         chunk_word = "chunk" if chunks == 1 else "chunks"
         return (
             f'<span style="display:inline-flex;align-items:center;gap:6px;'
-            f'font-size:12px;color:#cbd5e1;">'
+            f'font-size:12px;color:#34443d;">'
             f'<span style="color:{dot_color};">●</span> LLM {label}'
-            f'<span style="color:#475569;">·</span> {files} {file_word}'
-            f'<span style="color:#475569;">·</span> {chunks} {chunk_word}'
+            f'<span style="color:#53645b;">·</span> {files} {file_word}'
+            f'<span style="color:#53645b;">·</span> {chunks} {chunk_word}'
             f"</span>"
         )
     except Exception as e:
         return (
-            f'<span style="font-size:12px;color:#f87171;">'
-            f"● Backend unreachable — {e}</span>"
+            f'<span style="font-size:12px;color:#9c4535;">'
+            f"● Backend unreachable: {html.escape(str(e))}</span>"
         )
 
 
@@ -65,9 +80,9 @@ def _badge_html(filenames: list[str]) -> str:
     n = len(filenames)
     word = "source" if n == 1 else "sources"
     return (
-        f'<span style="font-size:11px;color:#a5b4fc;'
-        f'background:rgba(139,92,246,0.14);border:1px solid rgba(165,180,252,0.22);'
-        f'border-radius:999px;padding:2px 9px;">{n} {word}</span>'
+        f'<span style="font-size:11px;color:#315b49;'
+        f'background:#e5e9df;border:1px solid #bdc9bb;'
+        f'border-radius:4px;padding:2px 9px;">{n} {word}</span>'
     )
 
 
@@ -91,7 +106,7 @@ def upload_file(file_obj, current_filter: str = "All sources"):
             d = r.json()
             msg = (f"**{filename}** is already indexed."
                    if d["status"] == "already_indexed"
-                   else f"**{filename}** indexed — {d['chunks_added']} chunks added.")
+                   else f"**{filename}** indexed: {d['chunks_added']} chunks added.")
         else:
             msg = f"Error: {r.json().get('detail', r.text)}"
     except Exception as e:
@@ -156,7 +171,7 @@ def chat(
     selected = (source_filter or "").strip()
     source = None if (not selected or selected == "All sources") else selected
     chat_history = chat_history + [[user_message, None]]
-    yield chat_history, api_history, EVIDENCE_PLACEHOLDER, api_health()
+    yield chat_history, api_history, SKELETON, api_health()
 
     try:
         r = httpx.post(
@@ -186,7 +201,7 @@ def chat(
                 )
             else:
                 evidence_html = (
-                    '<div style="color:#475569;font-size:13px;padding:8px 2px;">'
+                    '<div style="color:#53645b;font-size:13px;padding:8px 2px;">'
                     "No passages retrieved for this query.</div>"
                 )
 
@@ -208,7 +223,7 @@ def clear_chat():
 
 def debug_search(question, n_results):
     if not question or not question.strip():
-        return '<div style="color:#64748b;font-size:13px;">Enter a query.</div>'
+        return '<div style="color:#53645b;font-size:13px;">Enter a query.</div>'
     try:
         r = httpx.post(
             f"{API_BASE}/debug/search",
@@ -220,7 +235,7 @@ def debug_search(question, n_results):
             ("Vector", "vector_top5", "score"),
             ("BM25", "bm25_top5", "bm25_score"),
             ("RRF Fusion", "rrf_top5", "rrf_score"),
-            ("Reranked", "reranked_top5", "rerank_score"),
+            ("Reranker unavailable in cloud" if DEPLOY_MODE == "cloud" else "Reranked", "reranked_top5", "rerank_score"),
         ]
         cards = []
         for title, key, score_key in stages:
@@ -228,7 +243,7 @@ def debug_search(question, n_results):
             if items:
                 rows = []
                 for item in items:
-                    src = item.get("source", "unknown")
+                    src = html.escape(str(item.get("source", "unknown")))
                     val = item.get(score_key, 0)
                     try:
                         val_f = float(val)
@@ -236,451 +251,60 @@ def debug_search(question, n_results):
                         val_f = 0.0
                     rows.append(
                         f'<div style="display:flex;justify-content:space-between;gap:8px;'
-                        f'padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.05);">'
-                        f'<span style="color:#cbd5e1;font-size:12px;overflow:hidden;'
+                        f'padding:4px 0;border-bottom:1px solid #d2d7ce;">'
+                        f'<span style="color:#34443d;font-size:12px;overflow:hidden;'
                         f'text-overflow:ellipsis;white-space:nowrap;">{src}</span>'
-                        f'<span style="color:#94a3b8;font-size:11px;'
+                        f'<span style="color:#53645b;font-size:11px;'
                         f'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;">'
                         f"{val_f:.4f}</span></div>"
                     )
                 body = "".join(rows)
             else:
-                body = '<div style="color:#475569;font-size:12px;">No results.</div>'
+                body = '<div style="color:#53645b;font-size:12px;">No results.</div>'
             cards.append(
-                f'<div style="background:rgba(255,255,255,0.035);'
-                f'border:1px solid rgba(255,255,255,0.08);border-radius:12px;'
+                f'<div style="background:#f5f4ed;'
+                f'border:1px solid #d2d7ce;border-radius:4px;'
                 f'padding:10px 12px;margin-bottom:10px;">'
                 f'<div style="font-size:11px;letter-spacing:0.06em;'
-                f'text-transform:uppercase;color:#a5b4fc;margin-bottom:6px;">{title}</div>'
+                f'text-transform:uppercase;color:#315b49;margin-bottom:6px;">{title}</div>'
                 f"{body}</div>"
             )
         return (
-            f'<div style="font-size:12px;color:#94a3b8;margin-bottom:10px;">'
-            f'Query: <span style="color:#e2e8f0;">{d.get("query", "")}</span></div>'
+            f'<div style="font-size:12px;color:#53645b;margin-bottom:10px;">'
+            f'Query: <span style="color:#24352d;">{html.escape(str(d.get("query", "")))}</span></div>'
             + "".join(cards)
         )
     except Exception as e:
-        return f'<div style="color:#f87171;font-size:13px;">Error: {e}</div>'
+        return f'<div style="color:#9c4535;font-size:13px;">Error: {html.escape(str(e))}</div>'
 
 
 # ── UI layout ─────────────────────────────────────────────────────────────────
 
 CUSTOM_CSS = """
-*, *::before, *::after { box-sizing: border-box; }
-
-/* ── Prism Reed Glass ambient surface ─────────────────────────────────────── */
-body,
-.gradio-container,
-.gradio-container > .main,
-.gradio-container > .main > .wrap,
-.contain {
-    background-color: #07070c !important;
-    background-image:
-        radial-gradient(ellipse 55% 50% at 8% 15%, rgba(92, 146, 212, 0.34), transparent 70%),
-        radial-gradient(ellipse 40% 45% at 22% 85%, rgba(164, 174, 214, 0.16), transparent 68%),
-        radial-gradient(ellipse 50% 42% at 52% 18%, rgba(102, 24, 238, 0.38), transparent 68%),
-        radial-gradient(ellipse 36% 36% at 50% 52%, rgba(217, 45, 224, 0.24), transparent 68%),
-        radial-gradient(ellipse 45% 55% at 94% 48%, rgba(232, 82, 42, 0.32), transparent 68%),
-        radial-gradient(ellipse 120% 100% at 50% 50%, transparent 55%, rgba(7, 7, 12, 0.55) 100%) !important;
-    color: #cbd5e1 !important;
-    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif !important;
-}
-
-.gradio-container {
-    max-width: 1560px !important;
-    padding: 0 20px 12px !important;
-}
-
-/* Fluted / reeded glass ridges (stationary architectural glass) */
-.gradio-container::before {
-    content: "" !important;
-    position: fixed !important;
-    inset: 0 !important;
-    pointer-events: none !important;
-    z-index: 0 !important;
-    background: repeating-linear-gradient(90deg, rgba(255,255,255,0.035) 0px, rgba(255,255,255,0.09) 1px, rgba(0,0,0,0.28) 2px, rgba(0,0,0,0.10) 14px, rgba(255,255,255,0.04) 27px, rgba(255,255,255,0.01) 28px) !important;
-    opacity: 0.72 !important;
-    -webkit-mask-image: linear-gradient(90deg, black 0%, transparent 22%, transparent 78%, black 100%) !important;
-    mask-image: linear-gradient(90deg, black 0%, transparent 22%, transparent 78%, black 100%) !important;
-}
-
-/* Analog film grain overlay */
-.gradio-container::after {
-    content: "" !important;
-    position: fixed !important;
-    inset: 0 !important;
-    pointer-events: none !important;
-    z-index: 0 !important;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E") !important;
-    opacity: 0.065 !important;
-    mix-blend-mode: overlay !important;
-}
-
-/* Slow ambient shift — ridges stay fixed; disabled for reduced motion */
-@media (prefers-reduced-motion: no-preference) {
-    .gradio-container {
-        animation: prism-drift 90s ease-in-out infinite alternate !important;
-    }
-    @keyframes prism-drift {
-        from { background-position: 0% 0%, 0% 0%, 0% 0%, 0% 0%, 0% 0%, 0% 0%; }
-        to { background-position: 2% 1%, -1% -1%, 1% 1%, -1% 0%, 1% -1%, 0% 0%; }
-    }
-}
-
-/* ── Frosted glass panes ──────────────────────────────────────────────────── */
-.glass-pane {
-    position: relative !important;
-    z-index: 1 !important;
-    background: rgba(10, 11, 18, 0.74) !important;
-    -webkit-backdrop-filter: blur(26px) saturate(135%) !important;
-    backdrop-filter: blur(26px) saturate(135%) !important;
-    border: 1px solid rgba(255, 255, 255, 0.09) !important;
-    border-radius: 16px !important;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.07), 0 16px 40px rgba(0,0,0,0.45) !important;
-    padding: 16px !important;
-}
-
-/* ── Top bar ──────────────────────────────────────────────────────────────── */
-#top-bar {
-    position: relative !important;
-    z-index: 1 !important;
-    background: rgba(10, 11, 18, 0.74) !important;
-    -webkit-backdrop-filter: blur(26px) saturate(135%) !important;
-    backdrop-filter: blur(26px) saturate(135%) !important;
-    border: 1px solid rgba(255, 255, 255, 0.09) !important;
-    border-radius: 14px !important;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.07), 0 16px 40px rgba(0,0,0,0.45) !important;
-    padding: 10px 16px !important;
-    margin: 14px 0 12px !important;
-    min-height: 56px !important;
-    align-items: center !important;
-}
-#top-bar .brand-title {
-    font-size: 16px !important;
-    font-weight: 650 !important;
-    letter-spacing: -0.01em !important;
-    color: #f8fafc !important;
-    line-height: 1.2 !important;
-}
-#top-bar .brand-sub {
-    font-size: 11px !important;
-    color: #64748b !important;
-    line-height: 1.3 !important;
-}
-#status-pill {
-    display: inline-flex !important;
-    align-items: center !important;
-    background: rgba(255,255,255,0.04) !important;
-    border: 1px solid rgba(255,255,255,0.09) !important;
-    border-radius: 999px !important;
-    padding: 5px 12px !important;
-    white-space: nowrap !important;
-}
-#refresh-btn {
-    min-width: 34px !important;
-    width: 34px !important;
-    height: 34px !important;
-    padding: 0 !important;
-    border-radius: 10px !important;
-    font-size: 16px !important;
-    line-height: 1 !important;
-}
-
-/* ── 3-pane grid ──────────────────────────────────────────────────────────── */
-#workspace-row {
-    position: relative !important;
-    z-index: 1 !important;
-    height: calc(100vh - 96px) !important;
-    min-height: 620px !important;
-    align-items: stretch !important;
-    gap: 12px !important;
-}
-#workspace-row > div {
-    min-height: 0 !important;
-    overflow-y: auto !important;
-    scrollbar-width: thin !important;
-    scrollbar-color: rgba(255,255,255,0.14) transparent !important;
-}
-#workspace-row > div::-webkit-scrollbar { width: 5px !important; height: 5px !important; }
-#workspace-row > div::-webkit-scrollbar-track { background: transparent !important; }
-#workspace-row > div::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14) !important; border-radius: 999px !important; }
-
-/* ── Pane headers ─────────────────────────────────────────────────────────── */
-.pane-header {
-    font-size: 13px !important;
-    font-weight: 650 !important;
-    letter-spacing: 0.02em !important;
-    color: #f1f5f9 !important;
-    display: flex !important;
-    align-items: center !important;
-    justify-content: space-between !important;
-    margin-bottom: 12px !important;
-}
-
-/* ── Chatbot: flat assistant prose, tinted user pill, no avatars ─────────── */
-.chatbot-wrap {
-    background: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-}
-.chatbot-wrap .wrap {
-    background: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-}
-.chatbot-wrap .avatar-container,
-.chatbot-wrap .avatar {
-    display: none !important;
-}
-.chatbot-wrap .message.bot > div {
-    background: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-    color: #e2e8f0 !important;
-    border-radius: 0 !important;
-    font-size: 14px !important;
-    line-height: 1.7 !important;
-    padding: 4px 2px !important;
-}
-.chatbot-wrap .message.user {
-    justify-content: flex-end !important;
-}
-.chatbot-wrap .message.user > div {
-    background: rgba(124, 58, 237, 0.22) !important;
-    border: 1px solid rgba(196, 181, 253, 0.25) !important;
-    color: #ede9fe !important;
-    border-radius: 16px !important;
-    font-size: 13px !important;
-    line-height: 1.55 !important;
-    padding: 8px 14px !important;
-    max-width: 82% !important;
-}
-.chatbot-wrap .message.bot .prose,
-.chatbot-wrap .message.bot .gr-markdown {
-    color: #e2e8f0 !important;
-    font-size: 14px !important;
-    line-height: 1.7 !important;
-}
-.chatbot-wrap .message.bot .prose h1,
-.chatbot-wrap .message.bot .prose h2,
-.chatbot-wrap .message.bot .prose h3,
-.chatbot-wrap .message.bot .prose h4 {
-    color: #f8fafc !important;
-    margin-top: 18px !important;
-    margin-bottom: 8px !important;
-    letter-spacing: -0.01em !important;
-}
-.chatbot-wrap .message.bot .prose h2 { font-size: 16px !important; font-weight: 650 !important; }
-.chatbot-wrap .message.bot .prose h3 { font-size: 14px !important; font-weight: 600 !important; }
-.chatbot-wrap .message.bot .prose ul,
-.chatbot-wrap .message.bot .prose ol {
-    margin: 8px 0 8px 20px !important;
-    padding: 0 !important;
-}
-.chatbot-wrap .message.bot .prose li { margin: 4px 0 !important; }
-.chatbot-wrap .message.bot .prose strong { color: #f8fafc !important; font-weight: 650 !important; }
-.chatbot-wrap .message.bot .prose code {
-    background: rgba(255,255,255,0.07) !important;
-    border: 1px solid rgba(255,255,255,0.10) !important;
-    color: #c4b5fd !important;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
-    font-size: 12px !important;
-    border-radius: 5px !important;
-    padding: 1px 5px !important;
-}
-.chatbot-wrap .message.bot .prose pre {
-    background: rgba(255,255,255,0.04) !important;
-    border: 1px solid rgba(255,255,255,0.08) !important;
-    border-radius: 10px !important;
-    padding: 12px !important;
-}
-.chatbot-wrap .message.bot .prose table {
-    border-collapse: collapse !important;
-    width: 100% !important;
-    font-size: 13px !important;
-    margin: 10px 0 !important;
-}
-.chatbot-wrap .message.bot .prose th {
-    color: #94a3b8 !important;
-    border-bottom: 1px solid rgba(255,255,255,0.12) !important;
-    padding: 6px 10px !important;
-    text-align: left !important;
-    font-size: 11px !important;
-    text-transform: uppercase !important;
-    letter-spacing: 0.05em !important;
-}
-.chatbot-wrap .message.bot .prose td {
-    color: #cbd5e1 !important;
-    border-bottom: 1px solid rgba(255,255,255,0.06) !important;
-    padding: 6px 10px !important;
-}
-.chatbot-wrap .message.bot .prose p { margin: 6px 0 !important; }
-
-/* ── Starter chips ────────────────────────────────────────────────────────── */
-.chip-row button {
-    border-radius: 999px !important;
-    font-size: 12px !important;
-    padding: 6px 12px !important;
-    min-height: 30px !important;
-}
-
-/* ── Floating pill composer ───────────────────────────────────────────────── */
-#composer-pill {
-    background: rgba(255,255,255,0.045) !important;
-    border: 1px solid rgba(255,255,255,0.10) !important;
-    border-radius: 20px !important;
-    padding: 8px !important;
-    align-items: center !important;
-    gap: 8px !important;
-}
-#composer-pill textarea {
-    background: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-    font-size: 14px !important;
-}
-#composer-pill textarea:focus { box-shadow: none !important; }
-#send-btn {
-    background: linear-gradient(135deg, #7c3aed 0%, #d946ef 55%, #f97316 100%) !important;
-    color: #ffffff !important;
-    border: none !important;
-    border-radius: 14px !important;
-    font-weight: 650 !important;
-    font-size: 13px !important;
-    min-width: 76px !important;
-}
-#send-btn:hover { filter: brightness(1.12) !important; }
-#clear-btn {
-    background: transparent !important;
-    color: #94a3b8 !important;
-    border: 1px solid rgba(255,255,255,0.10) !important;
-    border-radius: 14px !important;
-    font-size: 13px !important;
-    min-width: 64px !important;
-}
-#clear-btn:hover { color: #e2e8f0 !important; border-color: rgba(255,255,255,0.22) !important; }
-
-/* ── Evidence scroll ──────────────────────────────────────────────────────── */
-#evidence-panel {
-    max-height: 615px !important;
-    overflow-y: auto !important;
-    scrollbar-width: thin !important;
-    scrollbar-color: rgba(255,255,255,0.14) transparent !important;
-    padding-right: 4px !important;
-}
-#evidence-panel::-webkit-scrollbar { width: 5px !important; }
-#evidence-panel::-webkit-scrollbar-track { background: transparent !important; }
-#evidence-panel::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14) !important; border-radius: 999px !important; }
-
-/* ── Inputs / buttons / labels ────────────────────────────────────────────── */
-input[type="text"], input[type="number"], textarea, select {
-    background: rgba(255,255,255,0.04) !important;
-    border: 1px solid rgba(255,255,255,0.10) !important;
-    border-radius: 10px !important;
-    color: #e2e8f0 !important;
-    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif !important;
-    font-size: 13px !important;
-}
-input[type="text"]:focus, textarea:focus, select:focus {
-    border-color: rgba(167,139,250,0.55) !important;
-    outline: none !important;
-    box-shadow: 0 0 0 3px rgba(139,92,246,0.18) !important;
-}
-::placeholder { color: #475569 !important; }
-button.primary {
-    background: linear-gradient(135deg, #7c3aed 0%, #d946ef 55%, #f97316 100%) !important;
-    color: #ffffff !important;
-    border: none !important;
-    border-radius: 10px !important;
-    font-weight: 650 !important;
-    font-size: 13px !important;
-}
-button.primary:hover { filter: brightness(1.12) !important; }
-button.secondary {
-    background: rgba(255,255,255,0.04) !important;
-    color: #cbd5e1 !important;
-    border: 1px solid rgba(255,255,255,0.10) !important;
-    border-radius: 10px !important;
-    font-size: 13px !important;
-}
-button.secondary:hover { border-color: rgba(255,255,255,0.22) !important; color: #f1f5f9 !important; }
-button.stop {
-    background: rgba(127,29,29,0.22) !important;
-    color: #fca5a5 !important;
-    border: 1px solid rgba(248,113,113,0.30) !important;
-    border-radius: 10px !important;
-    font-size: 13px !important;
-}
-button.stop:hover { border-color: rgba(248,113,113,0.55) !important; }
-.gr-slider input[type="range"] { accent-color: #8b5cf6 !important; }
-input[type="checkbox"] { accent-color: #8b5cf6 !important; }
-label span, .gr-form label {
-    font-size: 11px !important;
-    font-weight: 550 !important;
-    letter-spacing: 0.04em !important;
-    color: #94a3b8 !important;
-}
-
-/* ── Accordions / tabs ────────────────────────────────────────────────────── */
-details {
-    background: rgba(255,255,255,0.03) !important;
-    border: 1px solid rgba(255,255,255,0.08) !important;
-    border-radius: 12px !important;
-}
-.tabs > .tab-nav {
-    background: rgba(255,255,255,0.04) !important;
-    border: 1px solid rgba(255,255,255,0.08) !important;
-    border-radius: 999px !important;
-    padding: 4px !important;
-    gap: 4px !important;
-}
-.tabs > .tab-nav > button {
-    background: transparent !important;
-    border: none !important;
-    border-radius: 999px !important;
-    color: #94a3b8 !important;
-    font-size: 12px !important;
-    font-weight: 550 !important;
-    padding: 6px 14px !important;
-}
-.tabs > .tab-nav > button.selected {
-    background: rgba(255,255,255,0.09) !important;
-    color: #f8fafc !important;
-}
-.tabitem { padding: 12px 0 0 !important; background: transparent !important; }
-
-/* ── Markdown / misc ──────────────────────────────────────────────────────── */
-.prose, .gr-markdown, .gr-markdown p {
-    color: #94a3b8 !important;
-    font-size: 13px !important;
-    line-height: 1.6 !important;
-}
-.gr-markdown code {
-    background: rgba(255,255,255,0.07) !important;
-    border: 1px solid rgba(255,255,255,0.10) !important;
-    color: #c4b5fd !important;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
-    font-size: 12px !important;
-    border-radius: 4px !important;
-    padding: 1px 5px !important;
-}
-.file-preview {
-    background: rgba(255,255,255,0.03) !important;
-    border: 1px dashed rgba(255,255,255,0.14) !important;
-    border-radius: 12px !important;
-    color: #64748b !important;
-}
-hr { border-color: rgba(255,255,255,0.08) !important; margin: 14px 0 !important; }
-::-webkit-scrollbar { width: 5px !important; height: 5px !important; }
-::-webkit-scrollbar-track { background: transparent !important; }
-::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14) !important; border-radius: 999px !important; }
-
-/* ── Gradio footer ────────────────────────────────────────────────────────── */
-footer { opacity: 0.35 !important; font-size: 11px !important; }
+.gradio-container { background: #f0efe8 !important; color: #24352d !important; font-family: system-ui, sans-serif !important; }
+#top-bar { padding: 14px 20px; border-bottom: 1px solid #c8d0c6; background: #e5e9df; align-items: center; }
+.brand-title { font-size: 22px; font-weight: 750; letter-spacing: .04em; }
+.brand-sub { font-size: 12px; color: #53645b; }
+#workspace-row { gap: 12px; padding: 16px; align-items: stretch; }
+.workspace-pane { background: #f8f7f1; border: 1px solid #cbd1c6; border-radius: 4px; padding: 16px; min-width: 250px; }
+.pane-header { font-size: 17px; font-weight: 700; }
+#status-pill { min-width: 200px; }
+button, input, textarea, .block { border-radius: 4px !important; }
+button.primary { background: #315b49 !important; color: #f8f7f1 !important; }
+#evidence-panel { max-height: 650px; overflow-y: auto; }
+.loading-state { padding: 12px 0; color: #34443d; font-size: 13px; }
+.skeleton { height: 12px; width: 90%; background: #d5ddd3; margin-top: 12px; border-radius: 2px; }
+.skeleton.short { width: 60%; }
+footer { display: none !important; }
+@media (max-width: 800px) { #workspace-row { display: flex; flex-direction: column; padding: 8px; } .workspace-pane { width: 100% !important; min-width: 0; } }
 """
 
-_initial_docs = _fetch_docs()
-_initial_names = _filenames(_initial_docs)
+_initial_names = []
+
+def refresh_sources():
+    names = _filenames(_fetch_docs())
+    return api_health(), _badge_html(names), gr.update(choices=["All sources"] + names, value="All sources"), gr.update(choices=names, value=None)
+
 
 with gr.Blocks(
     theme=gr.themes.Base(
@@ -691,7 +315,7 @@ with gr.Blocks(
         font_mono=["monospace"],
     ),
     css=CUSTOM_CSS,
-    title="RAG — Document Intelligence"
+    title="ORAG — Document Intelligence"
 ) as demo:
 
     api_history_state = gr.State([])
@@ -701,28 +325,23 @@ with gr.Blocks(
         gr.HTML(
             """
             <div style="display:flex;align-items:center;gap:12px;">
-                <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
-                    <rect x="2" y="2" width="6" height="22" rx="3" fill="#8b5cf6"/>
-                    <rect x="10" y="2" width="6" height="22" rx="3" fill="#ec4899"/>
-                    <rect x="18" y="2" width="6" height="22" rx="3" fill="#f97316"/>
-                </svg>
                 <div>
-                    <div class="brand-title">Document Intelligence</div>
-                    <div class="brand-sub">Source-grounded local assistant</div>
+                    <div class="brand-title">ORAG</div>
+                    <div class="brand-sub">Source-grounded document intelligence</div>
                 </div>
             </div>
             """
         )
-        with gr.Row(equal_height=True, scale=1):
+        with gr.Row(equal_height=True):
             status_html = gr.HTML(value=api_health(), elem_id="status-pill")
-            refresh_btn = gr.Button("↻", variant="secondary", elem_id="refresh-btn", size="sm")
+            refresh_btn = gr.Button("Refresh", variant="secondary", elem_id="refresh-btn", size="sm")
         refresh_btn.click(fn=api_health, outputs=status_html)
 
     # ── 3-pane workspace ──────────────────────────────────────────────────────
     with gr.Row(elem_id="workspace-row", equal_height=False):
 
         # ── Left rail: Sources ────────────────────────────────────────────────
-        with gr.Column(scale=23, elem_classes=["glass-pane"]):
+        with gr.Column(scale=23, elem_classes=["workspace-pane"]):
             with gr.Row(equal_height=True):
                 gr.HTML('<div class="pane-header" style="margin:0;">Sources</div>')
                 count_badge = gr.HTML(value=_badge_html(_initial_names))
@@ -730,7 +349,7 @@ with gr.Blocks(
             file_input = gr.File(label="Add a source", height=90)
             upload_btn = gr.Button("+ Index source", variant="primary")
             upload_status = gr.Markdown(
-                "PDF · DOCX · Images · Audio — indexed locally."
+                "PDF, DOCX, images and audio. Upload a file to begin."
             )
 
             source_radio = gr.Radio(
@@ -748,7 +367,7 @@ with gr.Blocks(
                 delete_status = gr.Markdown("")
 
         # ── Center pane: Chat ─────────────────────────────────────────────────
-        with gr.Column(scale=49, elem_classes=["glass-pane"]):
+        with gr.Column(scale=49, elem_classes=["workspace-pane"]):
             chatbot = gr.Chatbot(
                 label="",
                 height=540,
@@ -775,10 +394,10 @@ with gr.Blocks(
             with gr.Accordion("Search settings", open=False):
                 with gr.Row():
                     n_results = gr.Slider(1, 10, value=5, step=1, label="Top chunks")
-                    reranker_check = gr.Checkbox(value=True, label="Cross-encoder reranker")
+                    reranker_check = gr.Checkbox(value=DEPLOY_MODE != "cloud", interactive=DEPLOY_MODE != "cloud", label="Cross-encoder reranker")
 
         # ── Right rail: Inspector ─────────────────────────────────────────────
-        with gr.Column(scale=28, elem_classes=["glass-pane"]):
+        with gr.Column(scale=28, elem_classes=["workspace-pane"]):
             with gr.Tabs():
                 with gr.Tab("Evidence"):
                     evidence_html = gr.HTML(
@@ -789,27 +408,27 @@ with gr.Blocks(
                     dbg_q = gr.Textbox(label="Query", placeholder="Enter a question")
                     dbg_run = gr.Button("Run", variant="primary")
                     dbg_out = gr.HTML(
-                        value='<div style="color:#475569;font-size:13px;">'
+                        value='<div style="color:#53645b;font-size:13px;">'
                         "Inspect each retrieval stage.</div>"
                     )
                 with gr.Tab("System"):
                     gr.Markdown(
-                        """
-**Models (all local)**
-
-- **LLM:** Ollama `llama3.2:3b` via `/api/chat` (conversation memory, last 6 messages)
-- **Embeddings:** `all-MiniLM-L6-v2` (CPU) → ChromaDB cosine search
-- **Keyword:** Hand-rolled BM25 (JSON persistence) for exact-term matching
-- **Reranker:** `cross-encoder/ms-marco-MiniLM-L-6-v2` (CPU, optional)
-- **Audio:** Whisper `base` (offline STT, needs `ffmpeg`)
-- **OCR:** Tesseract (scanned PDFs + images)
-
-**Retrieval:** Vector + BM25 → Reciprocal Rank Fusion (k=60) → cross-encoder rerank.
-Answers are grounded in retrieved chunks only, with numbered `[n]` citations
-matching the Evidence cards.
-                        """
+                        ("Cloud mode: Gemini embeddings and Groq generation and transcription. "
+                         "Cross-encoder reranking is unavailable." if DEPLOY_MODE == "cloud" else
+                         "Local mode: Ollama, ChromaDB, Whisper and optional cross-encoder reranking.")
+                        + "\n\nSearch combines vector and BM25 results using reciprocal rank fusion. "
+                        "Evidence contains passages retrieved for the answer."
                     )
 
+    with gr.Accordion("Terms of Service and Privacy", open=False):
+        gr.Markdown("""### Terms of Service
+The operator has not published approved terms. The operator must provide terms before offering this service. Upload only material you have permission to process. Answers may be incorrect; verify them.
+
+### Privacy Policy
+This is a technical notice, not an operator-approved privacy policy. The operator must publish a complete policy and contact details. Uploaded files and indexes are stored on the server. In cloud mode, document text and questions are sent to Gemini and Groq; audio is sent to Groq. The operator controls retention and access. Do not submit sensitive information without authorization.
+""")
+
+    demo.load(fn=refresh_sources, outputs=[status_html, count_badge, source_radio, manage_dropdown])
     # ── Event wiring ──────────────────────────────────────────────────────────
     send_inputs = [msg_box, chatbot, api_history_state, n_results, source_radio, reranker_check]
     send_outputs = [chatbot, api_history_state, evidence_html, status_html]
@@ -844,4 +463,4 @@ matching the Evidence cards.
 
 
 if __name__ == "__main__":
-    demo.launch(server_name="0.0.0.0", server_port=7860, show_api=False)
+    demo.launch(server_name="0.0.0.0", server_port=7860, show_api=False, auth=get_auth())

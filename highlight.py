@@ -2,7 +2,7 @@
 highlight.py — Source sentence highlighting + numbered answer citations
 
 - highlight_sources(): wraps at most the top-3 highest-overlap sentences per
-  chunk in <mark>, and renders each chunk as a frosted evidence card with a
+  chunk in <mark>, and renders each chunk as a flat evidence card with a
   relative match bar (no confusing negative logits in the visible UI).
 - highlight_answer_citations(): preserves Markdown structure line-by-line and
   appends compact numbered markers (`[1]`, `[2]`, ...) at most once per
@@ -101,7 +101,7 @@ def highlight_sources(
     - At most the top 3 sentences with overlap score ≥ threshold are wrapped
       in <mark> (Prism Reed ember palette), keeping passages scannable.
     - Each chunk renders as a frosted evidence card with numbered badge,
-      filename pill, method chip, and a relative gradient match bar.
+      filename pill, method chip, and a relative match bar.
       Raw rerank/rrf numbers are kept in a title tooltip + muted caption.
 
     Args:
@@ -135,16 +135,15 @@ def highlight_sources(
             reverse=True,
         )[:3]
         highlight_set = set(ranked_idx)
-        any_highlighted = bool(highlight_set)
 
         html_parts = []
         for i, (score, sent) in enumerate(scored):
             escaped = _escape(sent)
             if i in highlight_set:
                 html_parts.append(
-                    f'<mark style="background:rgba(238,108,56,0.20);'
-                    f'border-bottom:1px solid rgba(251,146,60,0.60);'
-                    f'border-radius:3px;padding:0 2px;color:#f8fafc;" '
+                    f'<mark style="background:#e4d69e;'
+                    f'border-bottom:1px solid #907735;'
+                    f'border-radius:3px;padding:0 2px;color:#24352d;" '
                     f'title="overlap score: {score:.2f}">{escaped}</mark>'
                 )
             else:
@@ -186,36 +185,34 @@ def highlight_sources(
 
         source = _escape(chunk.get("source", "unknown"))
         method_label = _method_label(chunk.get("retrieval_method", ""))
-        accent = "rgba(251,146,60,0.85)" if any_highlighted else "rgba(139,92,246,0.55)"
 
         card = (
             f'<div title="{_escape(tooltip)}" style="'
-            f'background:rgba(255,255,255,0.035);'
-            f'border:1px solid rgba(255,255,255,0.08);'
-            f'border-left:3px solid {accent};'
-            f'border-radius:12px;padding:10px 12px;margin-bottom:10px;'
-            f'font-size:13px;line-height:1.6;color:#cbd5e1;">'
+            f'background:#f5f4ed;'
+            f'border:1px solid #d2d7ce;'
+            f'border-radius:4px;padding:10px 12px;margin-bottom:10px;'
+            f'font-size:13px;line-height:1.6;color:#34443d;">'
             f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">'
             f'<span style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;'
-            f'font-size:11px;font-weight:600;color:#f8fafc;'
-            f'background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.10);'
+            f'font-size:11px;font-weight:600;color:#24352d;'
+            f'background:#e4e9e0;border:1px solid #cbd1c6;'
             f'border-radius:6px;padding:1px 6px;">[{idx + 1}]</span>'
-            f'<span style="font-size:12px;color:#e2e8f0;'
-            f'background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.08);'
-            f'border-radius:999px;padding:1px 8px;max-width:100%;overflow:hidden;'
+            f'<span style="font-size:12px;color:#24352d;'
+            f'background:#e4e9e0;border:1px solid #d2d7ce;'
+            f'border-radius:4px;padding:1px 8px;max-width:100%;overflow:hidden;'
             f'text-overflow:ellipsis;white-space:nowrap;">{source}</span>'
             f'<span style="font-size:10px;letter-spacing:0.06em;text-transform:uppercase;'
-            f'color:#a5b4fc;border:1px solid rgba(165,180,252,0.25);'
-            f'border-radius:999px;padding:1px 7px;">{method_label}</span>'
-            f'<span style="font-size:11px;color:#94a3b8;">{match_label}</span>'
+            f'color:#315b49;border:1px solid #cbd1c6;'
+            f'border-radius:4px;padding:1px 7px;">{method_label}</span>'
+            f'<span style="font-size:11px;color:#53645b;">{match_label}</span>'
             f'</div>'
-            f'<div style="height:4px;border-radius:999px;background:rgba(255,255,255,0.07);'
+            f'<div style="height:4px;border-radius:4px;background:#e4e9e0;'
             f'overflow:hidden;margin-bottom:8px;">'
-            f'<div style="width:{bar_width}%;height:100%;border-radius:999px;'
-            f'background:linear-gradient(90deg,#8b5cf6,#ec4899,#f97316);"></div>'
+            f'<div style="width:{bar_width}%;height:100%;border-radius:4px;'
+            f'background:#557663;"></div>'
             f'</div>'
             f'<div>{body}</div>'
-            f'<div style="margin-top:6px;font-size:10px;color:#64748b;">{raw_caption}</div>'
+            f'<div style="margin-top:6px;font-size:10px;color:#53645b;">{raw_caption}</div>'
             f'</div>'
         )
 

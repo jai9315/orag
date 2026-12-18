@@ -19,8 +19,11 @@ Stage 3: Cross-encoder reranker (optional, ~80MB model)
 
 from __future__ import annotations
 import hashlib
+import os
 import vectorstore
 import bm25_index
+
+DEPLOY_MODE = os.getenv("DEPLOY_MODE", "local").lower()
 
 # ── Reranker (loaded lazily) ─────────────────────────────────────────────────
 _reranker = None
@@ -104,9 +107,13 @@ def rerank(query: str, hits: list[dict], top_n: int = 5) -> list[dict]:
     Input:  RRF-merged hits (can be 10-20)
     Output: top_n hits re-sorted by cross-encoder relevance score.
             Falls back to RRF order (top_n) if the reranker fails to load/run.
+            In cloud mode the local CrossEncoder is skipped entirely.
     """
     if not hits:
         return hits
+
+    if DEPLOY_MODE == "cloud":
+        return hits[:top_n]
 
     try:
         reranker = _get_reranker()
@@ -170,7 +177,10 @@ def hybrid_search(
         return []
 
     # ── Stage 3: reranking ────────────────────────────────────────────────────
-    if use_reranker and len(fused) > 0:
+    if DEPLOY_MODE == "cloud":
+        # No local CrossEncoder in cloud mode: return clean RRF order.
+        final = fused[:n_results]
+    elif use_reranker and len(fused) > 0:
         # Feed reranker 2x more candidates than final n for better selection
         candidates = fused[: n_results * 2]
         final = rerank(query, candidates, top_n=n_results)
@@ -199,7 +209,7 @@ def search_debug(query: str, n: int = 5) -> dict:
     vector_hits = vectorstore.query(query, n_results=10)
     bm25_hits   = bm25_index.get_bm25().query(query, n_results=10)
     fused       = reciprocal_rank_fusion(vector_hits, bm25_hits)
-    reranked    = rerank(query, fused[:n*2], top_n=n) if fused else []
+    reranked    = rerank(query, fused[:n*2], top_n=n) if fused and DEPLOY_MODE != "cloud" else []
 
     return {
         "query": query,
