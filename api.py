@@ -5,10 +5,13 @@ api.py — FastAPI backend v3 (conversation memory + source highlighting)
 import os
 import shutil
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, HTTPException, Query
+from fastapi import FastAPI, UploadFile, File, HTTPException, Query, Depends, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, AliasChoices
+from threading import RLock
+from functools import wraps
+import auth
 
 import ingest
 import vectorstore
@@ -20,8 +23,7 @@ import highlight as hl
 DEPLOY_MODE = os.getenv("DEPLOY_MODE", "local").lower()
 
 app = FastAPI(title="ORAG", version="3.1.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"],
-                  allow_methods=["*"], allow_headers=["*"])
+
 
 UPLOAD_DIR = Path("./uploads")
 UPLOAD_DIR.mkdir(exist_ok=True)
@@ -57,15 +59,106 @@ class QueryResponse(BaseModel):
 @app.get("/health")
 def health():
     llm_ok, models = llm_module.check_llm()
-    return {
-        "status": "ok",
-        "deploy_mode": DEPLOY_MODE,
-        "ollama_running": llm_ok,
-        "llm_running": llm_ok,
-        "available_models": models if llm_ok else [],
-        "vectorstore": vectorstore.get_stats(),
-        "bm25": bm25_index.get_bm25().stats(),
-    }
+    return {"status": "ok", "deploy_mode": DEPLOY_MODE, "llm_running": llm_ok,
+            "ollama_running": llm_ok, "available_models": models if llm_ok else []}
+
+
+def get_current_user(request: Request):
+    user = auth.user_for_session(request.cookies.get("orag_session", ""))
+    if user is None:
+        raise HTTPException(401, "Sign in required")
+    return user
+
+
+_locks = {}
+_locks_guard = RLock()
+
+def synchronized(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        user_id = kwargs["current_user"]["id"]
+        with _locks_guard:
+            lock = _locks.setdefault(user_id, RLock())
+        with lock:
+            return fn(*args, **kwargs)
+    return wrapper
+
+
+class RegisterRequest(BaseModel):
+    name: str
+    email: str
+    password: str
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+class ConversationRequest(BaseModel):
+    title: str = Field(default="New conversation", max_length=200)
+    messages: list[dict] = Field(default_factory=list)
+
+
+def set_session(response: Response, request: Request, user):
+    token = auth.new_session(user["id"])
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    response.set_cookie("orag_session", token, max_age=auth.SESSION_TTL, httponly=True,
+                        samesite="lax", secure=secure, path="/")
+
+
+@app.post("/auth/register")
+def register(payload: RegisterRequest, request: Request, response: Response):
+    try:
+        user = auth.register(payload.name, payload.email, payload.password)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    set_session(response, request, user)
+    return user
+
+
+@app.post("/auth/login")
+def login(payload: LoginRequest, request: Request, response: Response):
+    user = auth.authenticate(payload.email, payload.password)
+    if user is None:
+        raise HTTPException(401, "Invalid email or password")
+    set_session(response, request, user)
+    return user
+
+
+@app.post("/auth/logout")
+def logout(request: Request, response: Response):
+    auth.revoke(request.cookies.get("orag_session", ""))
+    response.delete_cookie("orag_session", path="/", httponly=True, samesite="lax")
+    return {"status": "signed out"}
+
+
+@app.get("/auth/me")
+def me(current_user: dict = Depends(get_current_user)):
+    return current_user
+
+
+@app.get("/conversations")
+def list_conversations(current_user: dict = Depends(get_current_user)):
+    return auth.conversations(current_user["id"])
+
+
+@app.post("/conversations")
+def create_conversation(payload: ConversationRequest, current_user: dict = Depends(get_current_user)):
+    cid = auth.create_conversation(current_user["id"], payload.title, payload.messages)
+    return {"id": cid, "title": payload.title, "messages": payload.messages}
+
+
+@app.put("/conversations/{conv_id}")
+def update_conversation(conv_id: str, payload: ConversationRequest, current_user: dict = Depends(get_current_user)):
+    if not auth.update_conversation(current_user["id"], conv_id, payload.title, payload.messages):
+        raise HTTPException(404, "Conversation not found")
+    return {"id": conv_id, "title": payload.title, "messages": payload.messages}
+
+
+@app.delete("/conversations/{conv_id}")
+def delete_conversation(conv_id: str, current_user: dict = Depends(get_current_user)):
+    if not auth.delete_conversation(current_user["id"], conv_id):
+        raise HTTPException(404, "Conversation not found")
+    return {"status": "deleted"}
 
 
 @app.get("/terms", response_class=HTMLResponse, include_in_schema=False)
@@ -85,20 +178,24 @@ def legal_page(title, body):
 # ── Upload ────────────────────────────────────────────────────────────────────
 
 @app.post("/upload")
-def upload_file(file: UploadFile = File(...), overwrite: bool = Query(False)):
+@synchronized
+def upload_file(file: UploadFile = File(...), overwrite: bool = Query(False), current_user: dict = Depends(get_current_user)):
     ext = Path(file.filename).suffix.lower()
     if ext not in ingest.SUPPORTED_FORMATS:
         raise HTTPException(400, f"Unsupported: {ext}")
 
     safe_name = Path(file.filename).name
-    save_path = UPLOAD_DIR / safe_name
+    user_id = current_user["id"]
+    user_dir = UPLOAD_DIR / auth.valid_user_id(user_id)
+    user_dir.mkdir(parents=True, exist_ok=True)
+    save_path = user_dir / safe_name
     with open(save_path, "wb") as f:
         shutil.copyfileobj(file.file, f)
 
     try:
         result     = ingest.process_file(str(save_path))
-        vec_added  = vectorstore.add_document(result["chunks"], result["filename"], result["file_type"], overwrite=overwrite)
-        bm25_added = bm25_index.get_bm25().add_documents(result["chunks"], result["filename"], result["file_type"], overwrite=overwrite)
+        vec_added  = vectorstore.add_document(result["chunks"], result["filename"], result["file_type"], overwrite=overwrite, user_id=user_id)
+        bm25_added = bm25_index.get_bm25(user_id).add_documents(result["chunks"], result["filename"], result["file_type"], overwrite=overwrite)
         already    = vec_added == 0 and bm25_added == 0
         return {
             "filename":    result["filename"],
@@ -114,7 +211,8 @@ def upload_file(file: UploadFile = File(...), overwrite: bool = Query(False)):
 # ── Query ─────────────────────────────────────────────────────────────────────
 
 @app.post("/query", response_model=QueryResponse)
-def query_documents(req: QueryRequest):
+@synchronized
+def query_documents(req: QueryRequest, current_user: dict = Depends(get_current_user)):
     if not req.question.strip():
         raise HTTPException(400, "Question cannot be empty")
 
@@ -127,6 +225,7 @@ def query_documents(req: QueryRequest):
         n_results=req.n_results,
         source_filter=req.source_filter,
         use_reranker=req.use_reranker,
+        user_id=current_user["id"],
     )
 
     # ── Generation (with history) ─────────────────────────────────────────────
@@ -155,32 +254,38 @@ def query_documents(req: QueryRequest):
 # ── Debug ─────────────────────────────────────────────────────────────────────
 
 @app.post("/debug/search")
-def debug_search(req: QueryRequest):
-    return retrieval.search_debug(req.question, n=req.n_results, use_reranker=req.use_reranker)
+@synchronized
+def debug_search(req: QueryRequest, current_user: dict = Depends(get_current_user)):
+    return retrieval.search_debug(req.question, n=req.n_results, use_reranker=req.use_reranker, user_id=current_user["id"])
 
 
 # ── Document management ───────────────────────────────────────────────────────
 
 @app.get("/documents")
-def list_documents():
-    return vectorstore.list_documents()
+@synchronized
+def list_documents(current_user: dict = Depends(get_current_user)):
+    return vectorstore.list_documents(user_id=current_user["id"])
 
 
 @app.delete("/documents/{filename}")
-def delete_document(filename: str):
-    v = vectorstore.delete_document(filename)
-    b = bm25_index.get_bm25().delete_document(filename)
+@synchronized
+def delete_document(filename: str, current_user: dict = Depends(get_current_user)):
+    user_id = current_user["id"]
+    v = vectorstore.delete_document(filename, user_id=user_id)
+    b = bm25_index.get_bm25(user_id).delete_document(filename)
     if v == 0 and b == 0:
         raise HTTPException(404, f"{filename} not found")
-    p = UPLOAD_DIR / filename
+    p = UPLOAD_DIR / auth.valid_user_id(user_id) / Path(filename).name
     if p.exists():
         p.unlink()
     return {"filename": filename, "vec_deleted": v, "bm25_deleted": b, "status": "deleted"}
 
 
 @app.get("/stats")
-def get_stats():
-    return {"vectorstore": vectorstore.get_stats(), "bm25": bm25_index.get_bm25().stats()}
+@synchronized
+def get_stats(current_user: dict = Depends(get_current_user)):
+    user_id = current_user["id"]
+    return {"vectorstore": vectorstore.get_stats(user_id=user_id), "bm25": bm25_index.get_bm25(user_id).stats()}
 
 
 if __name__ == "__main__":
