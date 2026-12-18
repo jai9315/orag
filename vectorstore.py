@@ -190,15 +190,15 @@ def _gemini_embed(text: str, task_type: str) -> list[float]:
         raise RuntimeError("GEMINI_API_KEY is not configured. Set it to use cloud mode.")
     try:
         resp = httpx.post(
-        GEMINI_URL,
-        params={"key": key},
-        json={
-            "model": f"models/{GEMINI_MODEL}",
-            "content": {"parts": [{"text": text}]},
-            "taskType": task_type,
-            "outputDimensionality": GEMINI_DIM,
-        },
-        timeout=60,
+            GEMINI_URL,
+            headers={"x-goog-api-key": key},
+            json={
+                "model": f"models/{GEMINI_MODEL}",
+                "content": {"parts": [{"text": text}]},
+                "taskType": task_type,
+                "outputDimensionality": GEMINI_DIM,
+            },
+            timeout=60,
         )
     except httpx.RequestError:
         raise RuntimeError("Gemini embedding service is unreachable") from None

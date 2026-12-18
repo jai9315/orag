@@ -175,3 +175,9 @@ no corpus or file-size limit; under-512 MB operation is not guaranteed for
 large corpora or OCR/audio processing. Free API quotas, supported formats and
 provider availability apply. The `/terms` and `/privacy` notices are drafts:
 an operator must publish legally reviewed, deployment-specific policies.
+
+In single-process mode the document API is mounted under `/orag-api` (for
+example, `/orag-api/upload` and `/orag-api/documents`); `/upload` belongs to
+Gradio's temporary file uploader. The Render health check remains `/health`.
+When running `api.py` standalone, API endpoints remain at the root. Gradio's
+optional authentication still does not protect the document API.
