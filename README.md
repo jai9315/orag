@@ -18,8 +18,10 @@ Supports: **PDF · DOCX · Images (OCR) · Audio/Voice (Whisper STT)**
 │                  FastAPI Backend                         │
 │               http://localhost:8000                     │
 │                                                         │
-│  /upload → ingest.py → vectorstore.py                  │
-│  /query  → vectorstore.py → llm.py → response          │
+│  /upload → ingest.py → vectorstore.py + bm25_index.py  │
+│  /query  → retrieval.py (hybrid + RRF + reranker)      │
+│           → llm.py → highlight.py → response           │
+│  /debug/search → retrieval.py (stage diagnostics)      │
 └──────┬────────────────────────┬────────────────────────┘
        │                        │
 ┌──────▼──────┐     ┌───────────▼───────────────────────┐
@@ -27,6 +29,7 @@ Supports: **PDF · DOCX · Images (OCR) · Audio/Voice (Whisper STT)**
 │ (vectordb/) │     │   localhost:11434                 │
 │ + MiniLM    │     │   llama3.2:3b (4GB VRAM)         │
 │  embeddings │     └───────────────────────────────────┘
+│ + BM25 JSON │
 └─────────────┘
 ```
 
@@ -41,7 +44,7 @@ File Upload
     └── .mp3/.wav/.mp4/.m4a → Whisper base (offline STT)
     │
     ▼
-Text Chunks (512 tokens, 64 overlap)
+Text Chunks (512 characters, 64 overlap)
     │
     ▼
 Embeddings (all-MiniLM-L6-v2, CPU)
@@ -65,7 +68,7 @@ ChromaDB (persistent, cosine similarity)
 # Clone or extract the project
 cd multimodal-rag
 
-# Run setup (installs deps, Tesseract, pulls LLM)
+# Run setup (installs deps, Tesseract, ffmpeg, pulls LLM)
 bash setup.sh
 ```
 
@@ -91,8 +94,9 @@ python ui.py
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/health` | System status |
-| `POST` | `/upload` | Upload & index a file |
+| `POST` | `/upload` | Upload & index a file (`?overwrite=true` to re-index) |
 | `POST` | `/query` | Ask a question |
+| `POST` | `/debug/search` | Inspect each retrieval stage for a query |
 | `GET` | `/documents` | List indexed files |
 | `DELETE` | `/documents/{filename}` | Remove a file |
 | `GET` | `/stats` | Vector store stats |
@@ -115,13 +119,18 @@ Then pull with: `ollama pull <model-name>`
 multimodal-rag/
 ├── ingest.py        # File extraction (PDF/DOCX/Image/Audio)
 ├── vectorstore.py   # ChromaDB operations + embeddings
-├── llm.py           # Ollama LLM wrapper + RAG prompt
+├── bm25_index.py    # BM25 keyword index (JSON persistence)
+├── retrieval.py     # Hybrid search (vector + BM25 + RRF + reranker)
+├── highlight.py     # Source sentence highlighting + answer citations
+├── llm.py           # Ollama LLM wrapper + RAG prompt + history
 ├── api.py           # FastAPI REST API
 ├── ui.py            # Gradio frontend
 ├── requirements.txt
 ├── setup.sh
+├── start.bat        # Windows launcher (Ollama + API + UI)
+├── demo/            # Screenshots + demo video
 ├── uploads/         # Uploaded files (auto-created)
-└── vectordb/        # ChromaDB persistent store (auto-created)
+└── vectordb/        # ChromaDB + BM25 persistent stores (auto-created)
 ```
 
 ## Troubleshooting
@@ -130,10 +139,13 @@ multimodal-rag/
 → Run `ollama serve` in a separate terminal
 
 **Out of VRAM**  
-→ Ollama auto-offloads to CPU. Set `"num_gpu": 0` in `llm.py` options to force CPU.
+→ Ollama auto-offloads to CPU. For a smaller footprint, switch `OLLAMA_MODEL` to `phi3.5` (see "Switching LLM Models") or set `OLLAMA_MODEL` via environment variable.
 
 **Tesseract not found**  
 → Windows: install from https://github.com/UB-Mannheim/tesseract/wiki, add to PATH
+
+**ffmpeg not found (audio/video upload fails)**  
+→ ffmpeg is required for Whisper audio/video ingestion. Linux: `sudo apt-get install -y ffmpeg`. macOS: `brew install ffmpeg`. Windows: install from https://ffmpeg.org/download.html and add to PATH. `setup.sh` installs it automatically on Linux/macOS.
 
 **Audio transcription slow**  
 → Change `whisper.load_model("base")` to `"tiny"` in `ingest.py` for 3x speed

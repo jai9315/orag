@@ -18,6 +18,7 @@ Stage 3: Cross-encoder reranker (optional, ~80MB model)
 """
 
 from __future__ import annotations
+import hashlib
 import vectorstore
 import bm25_index
 
@@ -52,13 +53,15 @@ def reciprocal_rank_fusion(
     Hits in both lists get both contributions — they naturally rank higher.
     k=60 is the standard value from the original RRF paper (Cormack 2009).
 
-    Uses (source, chunk_text[:80]) as deduplication key — safe across both indexes.
+    Uses (source, md5(full chunk text)) as deduplication key — avoids
+    collisions between distinct chunks that share an identical header.
     """
     scores: dict[str, float] = {}
     registry: dict[str, dict] = {}  # key → full chunk dict
 
     def key(hit: dict) -> str:
-        return f"{hit['source']}::{hit['text'][:80]}"
+        digest = hashlib.md5(hit["text"].encode("utf-8")).hexdigest()
+        return f"{hit['source']}::{digest}"
 
     for rank, hit in enumerate(vector_hits):
         k_ = key(hit)
@@ -99,15 +102,19 @@ def rerank(query: str, hits: list[dict], top_n: int = 5) -> list[dict]:
     Much more accurate than bi-encoder + BM25 for final top-k selection.
 
     Input:  RRF-merged hits (can be 10-20)
-    Output: top_n hits re-sorted by cross-encoder relevance score
+    Output: top_n hits re-sorted by cross-encoder relevance score.
+            Falls back to RRF order (top_n) if the reranker fails to load/run.
     """
     if not hits:
         return hits
 
-    reranker = _get_reranker()
-
-    pairs = [(query, hit["text"]) for hit in hits]
-    scores = reranker.predict(pairs, show_progress_bar=False)
+    try:
+        reranker = _get_reranker()
+        pairs = [(query, hit["text"]) for hit in hits]
+        scores = reranker.predict(pairs, show_progress_bar=False)
+    except Exception as e:
+        print(f"[Reranker] Warning: reranking failed ({e}) — falling back to RRF order")
+        return hits[:top_n]
 
     for hit, score in zip(hits, scores):
         hit["rerank_score"] = round(float(score), 4)

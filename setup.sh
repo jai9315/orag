@@ -13,17 +13,19 @@ echo ""
 echo "[1/4] Installing Python dependencies..."
 pip install -r requirements.txt
 
-# ── Tesseract OCR ─────────────────────────────────────────────────────────────
+# ── Tesseract OCR + ffmpeg (required for Whisper audio/video ingestion) ───────
 echo ""
-echo "[2/4] Installing Tesseract OCR..."
+echo "[2/4] Installing Tesseract OCR and ffmpeg..."
 if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-    sudo apt-get update -q && sudo apt-get install -y tesseract-ocr
+    sudo apt-get update -q && sudo apt-get install -y tesseract-ocr ffmpeg
 elif [[ "$OSTYPE" == "darwin"* ]]; then
-    brew install tesseract
+    brew install tesseract ffmpeg
 elif [[ "$OSTYPE" == "msys"* || "$OSTYPE" == "cygwin"* ]]; then
     echo "  Windows: Install Tesseract from:"
     echo "  https://github.com/UB-Mannheim/tesseract/wiki"
     echo "  Then add to PATH"
+    echo "  Windows: Install ffmpeg from https://ffmpeg.org/download.html"
+    echo "  Then add ffmpeg to PATH (required for Whisper audio/video ingestion)"
 fi
 
 # ── Ollama ────────────────────────────────────────────────────────────────────

@@ -7,9 +7,10 @@ History is passed as a messages list — Ollama handles the context window.
 
 import httpx
 import json
+import os
 
-OLLAMA_BASE   = "http://localhost:11434"
-DEFAULT_MODEL = "llama3.2:3b"
+OLLAMA_BASE   = os.getenv("OLLAMA_BASE", "http://localhost:11434")
+DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
 MAX_HISTORY   = 6     # Keep last 6 turns (3 Q+A pairs) — safe for 4GB VRAM
 MAX_CTX       = 4096  # Context window tokens
 
@@ -33,13 +34,14 @@ Question: {question}"""
 
 # ── Ollama helpers ────────────────────────────────────────────────────────────
 
-def check_ollama() -> tuple[bool, list]:
+def check_ollama() -> tuple[bool, list[str]]:
     try:
         resp  = httpx.get(f"{OLLAMA_BASE}/api/tags", timeout=5)
         models = [m["name"] for m in resp.json().get("models", [])]
         return True, models
     except Exception as e:
-        return False, str(e)
+        print(f"[Ollama] Health check failed: {e}")
+        return False, []
 
 
 # ── Context builder ───────────────────────────────────────────────────────────

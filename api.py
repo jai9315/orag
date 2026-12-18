@@ -2,9 +2,10 @@
 api.py — FastAPI backend v3 (conversation memory + source highlighting)
 """
 
+import os
 import shutil
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Any
@@ -66,19 +67,20 @@ def health():
 # ── Upload ────────────────────────────────────────────────────────────────────
 
 @app.post("/upload")
-async def upload_file(file: UploadFile = File(...)):
+async def upload_file(file: UploadFile = File(...), overwrite: bool = Query(False)):
     ext = Path(file.filename).suffix.lower()
     if ext not in ingest.SUPPORTED_FORMATS:
         raise HTTPException(400, f"Unsupported: {ext}")
 
-    save_path = UPLOAD_DIR / file.filename
+    safe_name = Path(file.filename).name
+    save_path = UPLOAD_DIR / safe_name
     with open(save_path, "wb") as f:
         shutil.copyfileobj(file.file, f)
 
     try:
         result     = ingest.process_file(str(save_path))
-        vec_added  = vectorstore.add_document(result["chunks"], result["filename"], result["file_type"])
-        bm25_added = bm25_index.get_bm25().add_documents(result["chunks"], result["filename"], result["file_type"])
+        vec_added  = vectorstore.add_document(result["chunks"], result["filename"], result["file_type"], overwrite=overwrite)
+        bm25_added = bm25_index.get_bm25().add_documents(result["chunks"], result["filename"], result["file_type"], overwrite=overwrite)
         already    = vec_added == 0 and bm25_added == 0
         return {
             "filename":    result["filename"],
@@ -165,4 +167,4 @@ def get_stats():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("api:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("api:app", host="0.0.0.0", port=8000, reload=os.getenv("DEV_RELOAD", "0") == "1")

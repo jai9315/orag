@@ -86,13 +86,16 @@ class BM25Index:
 
     # ── Write operations ─────────────────────────────────────────────────────
 
-    def add_documents(self, chunks: list[str], filename: str, file_type: str):
-        """Add chunks from a file. Skip if already indexed."""
+    def add_documents(self, chunks: list[str], filename: str, file_type: str, overwrite: bool = False):
+        """Add chunks from a file. Skip if already indexed unless overwrite=True."""
         # Check for duplicates
         existing = {d["source"] for d in self.docs}
         if filename in existing:
-            print(f"[BM25] {filename} already in index — skipping")
-            return 0
+            if not overwrite:
+                print(f"[BM25] {filename} already in index — skipping")
+                return 0
+            print(f"[BM25] Overwriting {filename}")
+            self.docs = [d for d in self.docs if d["source"] != filename]
 
         new_docs = []
         for i, text in enumerate(chunks):

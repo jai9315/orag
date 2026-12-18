@@ -3,7 +3,6 @@ ingest.py — Multimodal file ingestion pipeline
 Handles: PDF, DOCX, Images (OCR), Audio (Whisper STT)
 """
 
-import os
 import fitz                          # PyMuPDF
 import docx
 import whisper
@@ -91,7 +90,6 @@ def extract_audio(filepath: str) -> str:
 SUPPORTED_FORMATS = {
     ".pdf":  extract_pdf,
     ".docx": extract_docx,
-    ".doc":  extract_docx,
     ".png":  extract_image,
     ".jpg":  extract_image,
     ".jpeg": extract_image,
@@ -123,8 +121,8 @@ def extract_text(filepath: str) -> str:
 def chunk_text(text: str, chunk_size: int = 512, chunk_overlap: int = 64) -> list[str]:
     """
     Split text into overlapping chunks for better retrieval.
-    chunk_size=512 tokens ≈ ~350–400 words — good for semantic search.
-    chunk_overlap=64 prevents context loss at boundaries.
+    chunk_size=512 characters (≈ ~100–130 tokens) — good for semantic search.
+    chunk_overlap=64 characters prevents context loss at boundaries.
     """
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=chunk_size,

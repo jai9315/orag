@@ -39,10 +39,13 @@ def _get_collection():
 
 # ── Write operations ─────────────────────────────────────────────────────────
 
-def add_document(chunks: list[str], filename: str, file_type: str) -> int:
+def add_document(chunks: list[str], filename: str, file_type: str, overwrite: bool = False) -> int:
     """
     Add chunks from a single file into the vector store.
     Returns number of chunks added.
+
+    If overwrite is True, any existing chunks for this filename are deleted
+    first so updated files can be re-indexed cleanly.
     """
     collection = _get_collection()
 
@@ -52,11 +55,14 @@ def add_document(chunks: list[str], filename: str, file_type: str) -> int:
         for i, _ in enumerate(chunks)
     ]
 
-    # ChromaDB deduplication: skip chunks already from this file
+    # ChromaDB deduplication: skip chunks already from this file unless overwriting
     existing = collection.get(where={"source": filename})
     if existing["ids"]:
-        print(f"[VectorStore] {filename} already indexed ({len(existing['ids'])} chunks) — skipping")
-        return 0
+        if not overwrite:
+            print(f"[VectorStore] {filename} already indexed ({len(existing['ids'])} chunks) — skipping")
+            return 0
+        print(f"[VectorStore] Overwriting {filename} ({len(existing['ids'])} existing chunks)")
+        collection.delete(ids=existing["ids"])
 
     # Add in batches of 100 (safe for memory)
     batch_size = 100
