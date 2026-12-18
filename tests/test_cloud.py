@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 os.environ["DEPLOY_MODE"] = "cloud"
 os.environ["GROQ_API_KEY"] = "test-key"
-os.environ["GEMINI_API_KEY"] = "test-key"
+os.environ["GEMINI_API_KEY"] = "AQ.test-key"
 
 import docx
 from fastapi.testclient import TestClient
@@ -52,18 +52,34 @@ class CloudTests(unittest.TestCase):
         document.add_paragraph("The solar project generates renewable power for the local community.")
         data = io.BytesIO()
         document.save(data)
-        result = self.client.post("/upload", files={"file": ("project.docx", data.getvalue())})
+        result = self.client.post("/orag-api/upload", files={"file": ("project.docx", data.getvalue())})
         self.assertEqual(result.status_code, 200, result.text)
-        self.assertEqual(len(self.client.get("/documents").json()), 1)
-        response = self.client.post("/query", json={"question": "What is the solar project?"})
+        self.assertEqual(len(self.client.get("/orag-api/documents").json()), 1)
+        response = self.client.post("/orag-api/query", json={"question": "What is the solar project?"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["retrieval_mode"], "hybrid")
         self.assertEqual(response.json()["retrieved_chunks"][0]["retrieval_method"], "vector+bm25")
-        self.assertEqual(self.client.post("/debug/search", json={"question": "solar"}).status_code, 200)
-        self.assertEqual(self.client.delete("/documents/project.docx").status_code, 200)
-        self.assertEqual(self.client.get("/documents").json(), [])
+        self.assertEqual(self.client.post("/orag-api/debug/search", json={"question": "solar"}).status_code, 200)
+        self.assertEqual(self.client.delete("/orag-api/documents/project.docx").status_code, 200)
+        self.assertEqual(self.client.get("/orag-api/documents").json(), [])
         for path in ("/", "/terms", "/privacy"):
             self.assertEqual(self.client.get(path).status_code, 200)
+
+    def test_gradio_and_api_upload_routes(self):
+        self.assertEqual(ui.API_BASE, f"http://127.0.0.1:{app.port}/orag-api")
+        response = self.client.post("/upload", files={"files": ("sample.txt", b"hello", "text/plain")})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIsInstance(response.json(), list)
+        invalid = self.client.post("/orag-api/upload", files={"files": ("sample.txt", b"hello")})
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(invalid.json()["detail"][0]["loc"], ["body", "file"])
+        unsupported = self.client.post("/orag-api/upload", files={"file": ("sample.txt", b"hello")})
+        self.assertEqual(unsupported.status_code, 400)
+        self.assertIn("Unsupported", unsupported.text)
+        with TestClient(api.app) as standalone:
+            self.assertEqual(standalone.get("/health").status_code, 200)
+            response = standalone.post("/upload", files={"file": ("sample.txt", b"hello")})
+            self.assertEqual(response.status_code, 400)
 
     def test_overwrite_and_filter(self):
         self.assertEqual(vectorstore.add_document(["first"], "a", "txt"), 1)
@@ -80,7 +96,8 @@ class CloudTests(unittest.TestCase):
             with patch("httpx.post", return_value=response) as post:
                 self.assertEqual(vectorstore._gemini_embed("test", "RETRIEVAL_QUERY"), [0.6000000238418579, 0.800000011920929])
                 self.assertEqual(post.call_args.kwargs["json"]["outputDimensionality"], 768)
-                self.assertEqual(post.call_args.kwargs["params"]["key"], "test-key")
+                self.assertEqual(post.call_args.kwargs["headers"]["x-goog-api-key"], "AQ.test-key")
+                self.assertNotIn("params", post.call_args.kwargs)
         finally:
             self.embed.start()
         self.groq.stop()

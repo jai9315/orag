@@ -141,9 +141,9 @@ def highlight_sources(
             escaped = _escape(sent)
             if i in highlight_set:
                 html_parts.append(
-                    f'<mark style="background:#e4d69e;'
-                    f'border-bottom:1px solid #907735;'
-                    f'border-radius:3px;padding:0 2px;color:#24352d;" '
+                    f'<mark style="background:#605427;'
+                    f'border-bottom:1px solid #d8bf66;'
+                    f'border-radius:3px;padding:0 2px;color:#f8fafc;" '
                     f'title="overlap score: {score:.2f}">{escaped}</mark>'
                 )
             else:
@@ -188,31 +188,31 @@ def highlight_sources(
 
         card = (
             f'<div title="{_escape(tooltip)}" style="'
-            f'background:#f5f4ed;'
-            f'border:1px solid #d2d7ce;'
+            f'background:rgba(24,26,38,0.95);'
+            f'border:1px solid rgba(255,255,255,0.12);'
             f'border-radius:4px;padding:10px 12px;margin-bottom:10px;'
-            f'font-size:13px;line-height:1.6;color:#34443d;">'
+            f'font-size:13px;line-height:1.6;color:#dbe3ef;">'
             f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">'
             f'<span style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;'
-            f'font-size:11px;font-weight:600;color:#24352d;'
-            f'background:#e4e9e0;border:1px solid #cbd1c6;'
+            f'font-size:11px;font-weight:600;color:#e2e8f0;'
+            f'background:#303344;border:1px solid #50576b;'
             f'border-radius:6px;padding:1px 6px;">[{idx + 1}]</span>'
-            f'<span style="font-size:12px;color:#24352d;'
-            f'background:#e4e9e0;border:1px solid #d2d7ce;'
+            f'<span style="font-size:12px;color:#e2e8f0;'
+            f'background:#303344;border:1px solid rgba(255,255,255,0.12);'
             f'border-radius:4px;padding:1px 8px;max-width:100%;overflow:hidden;'
             f'text-overflow:ellipsis;white-space:nowrap;">{source}</span>'
             f'<span style="font-size:10px;letter-spacing:0.06em;text-transform:uppercase;'
-            f'color:#315b49;border:1px solid #cbd1c6;'
+            f'color:#c4b5fd;border:1px solid #50576b;'
             f'border-radius:4px;padding:1px 7px;">{method_label}</span>'
-            f'<span style="font-size:11px;color:#53645b;">{match_label}</span>'
+            f'<span style="font-size:11px;color:#a7b2c4;">{match_label}</span>'
             f'</div>'
-            f'<div style="height:4px;border-radius:4px;background:#e4e9e0;'
+            f'<div style="height:4px;border-radius:4px;background:#303344;'
             f'overflow:hidden;margin-bottom:8px;">'
             f'<div style="width:{bar_width}%;height:100%;border-radius:4px;'
-            f'background:#557663;"></div>'
+            f'background:#9e8bd3;"></div>'
             f'</div>'
             f'<div>{body}</div>'
-            f'<div style="margin-top:6px;font-size:10px;color:#53645b;">{raw_caption}</div>'
+            f'<div style="margin-top:6px;font-size:10px;color:#a7b2c4;">{raw_caption}</div>'
             f'</div>'
         )
 

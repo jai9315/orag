@@ -29,7 +29,7 @@ SKELETON = ('<div role="status" aria-live="polite" class="loading-state">'
             '<div class="skeleton"></div><div class="skeleton short"></div></div>')
 
 EVIDENCE_PLACEHOLDER = (
-    '<div style="color:#53645b;font-size:13px;padding:8px 2px;">'
+    '<div style="color:#a7b2c4;font-size:13px;padding:8px 2px;">'
     "Relevant passages will appear here after a query.</div>"
 )
 
@@ -42,7 +42,7 @@ def api_health():
         r = httpx.get(f"{API_BASE}/health", timeout=5)
         d = r.json()
         online = bool(d.get("ollama_running"))
-        dot_color = "#315b49" if online else "#9c4535"
+        dot_color = "#86efac" if online else "#fca5a5"
         label = "Online" if online else "Offline"
         chunks = d["vectorstore"]["total_chunks"]
         files = d["vectorstore"]["total_files"]
@@ -50,15 +50,15 @@ def api_health():
         chunk_word = "chunk" if chunks == 1 else "chunks"
         return (
             f'<span style="display:inline-flex;align-items:center;gap:6px;'
-            f'font-size:12px;color:#34443d;">'
+            f'font-size:12px;color:#dbe3ef;">'
             f'<span style="color:{dot_color};">●</span> LLM {label}'
-            f'<span style="color:#53645b;">·</span> {files} {file_word}'
-            f'<span style="color:#53645b;">·</span> {chunks} {chunk_word}'
+            f'<span style="color:#a7b2c4;">·</span> {files} {file_word}'
+            f'<span style="color:#a7b2c4;">·</span> {chunks} {chunk_word}'
             f"</span>"
         )
     except Exception as e:
         return (
-            f'<span style="font-size:12px;color:#9c4535;">'
+            f'<span style="font-size:12px;color:#fca5a5;">'
             f"● Backend unreachable: {html.escape(str(e))}</span>"
         )
 
@@ -80,8 +80,8 @@ def _badge_html(filenames: list[str]) -> str:
     n = len(filenames)
     word = "source" if n == 1 else "sources"
     return (
-        f'<span style="font-size:11px;color:#315b49;'
-        f'background:#e5e9df;border:1px solid #bdc9bb;'
+        f'<span style="font-size:11px;color:#a5b4fc;'
+        f'background:rgba(139,92,246,0.14);border:1px solid rgba(165,180,252,0.3);'
         f'border-radius:4px;padding:2px 9px;">{n} {word}</span>'
     )
 
@@ -201,7 +201,7 @@ def chat(
                 )
             else:
                 evidence_html = (
-                    '<div style="color:#53645b;font-size:13px;padding:8px 2px;">'
+                    '<div style="color:#a7b2c4;font-size:13px;padding:8px 2px;">'
                     "No passages retrieved for this query.</div>"
                 )
 
@@ -223,7 +223,7 @@ def clear_chat():
 
 def debug_search(question, n_results):
     if not question or not question.strip():
-        return '<div style="color:#53645b;font-size:13px;">Enter a query.</div>'
+        return '<div style="color:#a7b2c4;font-size:13px;">Enter a query.</div>'
     try:
         r = httpx.post(
             f"{API_BASE}/debug/search",
@@ -251,49 +251,98 @@ def debug_search(question, n_results):
                         val_f = 0.0
                     rows.append(
                         f'<div style="display:flex;justify-content:space-between;gap:8px;'
-                        f'padding:4px 0;border-bottom:1px solid #d2d7ce;">'
-                        f'<span style="color:#34443d;font-size:12px;overflow:hidden;'
+                        f'padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.12);">'
+                        f'<span style="color:#dbe3ef;font-size:12px;overflow:hidden;'
                         f'text-overflow:ellipsis;white-space:nowrap;">{src}</span>'
-                        f'<span style="color:#53645b;font-size:11px;'
+                        f'<span style="color:#a7b2c4;font-size:11px;'
                         f'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;">'
                         f"{val_f:.4f}</span></div>"
                     )
                 body = "".join(rows)
             else:
-                body = '<div style="color:#53645b;font-size:12px;">No results.</div>'
+                body = '<div style="color:#a7b2c4;font-size:12px;">No results.</div>'
             cards.append(
-                f'<div style="background:#f5f4ed;'
-                f'border:1px solid #d2d7ce;border-radius:4px;'
+                f'<div style="background:rgba(24,26,38,0.95);'
+                f'border:1px solid rgba(255,255,255,0.12);border-radius:4px;'
                 f'padding:10px 12px;margin-bottom:10px;">'
                 f'<div style="font-size:11px;letter-spacing:0.06em;'
-                f'text-transform:uppercase;color:#315b49;margin-bottom:6px;">{title}</div>'
+                f'text-transform:uppercase;color:#a5b4fc;margin-bottom:6px;">{title}</div>'
                 f"{body}</div>"
             )
         return (
-            f'<div style="font-size:12px;color:#53645b;margin-bottom:10px;">'
-            f'Query: <span style="color:#24352d;">{html.escape(str(d.get("query", "")))}</span></div>'
+            f'<div style="font-size:12px;color:#a7b2c4;margin-bottom:10px;">'
+            f'Query: <span style="color:#e2e8f0;">{html.escape(str(d.get("query", "")))}</span></div>'
             + "".join(cards)
         )
     except Exception as e:
-        return f'<div style="color:#9c4535;font-size:13px;">Error: {html.escape(str(e))}</div>'
+        return f'<div style="color:#fca5a5;font-size:13px;">Error: {html.escape(str(e))}</div>'
 
 
 # ── UI layout ─────────────────────────────────────────────────────────────────
 
-CUSTOM_CSS = """
-.gradio-container { background: #f0efe8 !important; color: #24352d !important; font-family: system-ui, sans-serif !important; }
-#top-bar { padding: 14px 20px; border-bottom: 1px solid #c8d0c6; background: #e5e9df; align-items: center; }
-.brand-title { font-size: 22px; font-weight: 750; letter-spacing: .04em; }
-.brand-sub { font-size: 12px; color: #53645b; }
+CUSTOM_CSS = r"""
+html, body {
+  color-scheme: dark !important;
+  background: #07070c !important;
+  color: #e2e8f0 !important;
+  min-height: 100%;
+}
+body {
+  background: radial-gradient(ellipse at 14% 12%, rgba(93,50,145,.42), transparent 46%),
+              radial-gradient(ellipse at 86% 18%, rgba(121,42,91,.32), transparent 43%),
+              radial-gradient(ellipse at 48% 90%, rgba(29,68,118,.35), transparent 50%),
+              #07070c !important;
+  background-attachment: fixed !important;
+}
+body::before, body::after {
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
+}
+body::before {
+  background: repeating-linear-gradient(90deg, rgba(255,255,255,.025) 0px,
+      rgba(255,255,255,.008) 3px, rgba(0,0,0,.13) 7px, transparent 12px, transparent 19px);
+}
+body::after {
+  opacity: .12;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.35'/%3E%3C/svg%3E");
+}
+.gradio-container, .gradio-container.dark, .dark .gradio-container {
+  --body-background-fill: #07070c !important;
+  --background-fill-primary: #11121c !important;
+  --background-fill-secondary: #1a1c29 !important;
+  --block-background-fill: #11121c !important;
+  --body-text-color: #e2e8f0 !important;
+  --body-text-color-subdued: #a7b2c4 !important;
+  --block-label-text-color: #dbe3ef !important;
+  --block-title-text-color: #e2e8f0 !important;
+  --input-background-fill: #181a27 !important;
+  --input-border-color: #4b5266 !important;
+  --border-color-primary: #3a3e51 !important;
+  --border-color-accent: #8b7dc4 !important;
+  --button-secondary-background-fill: #252738 !important;
+  --button-secondary-text-color: #f1f5f9 !important;
+  --button-primary-background-fill: #6653a5 !important;
+  --button-primary-text-color: #fff !important;
+  position: relative; z-index: 1;
+  background: transparent !important; color: #e2e8f0 !important;
+  font-family: system-ui, sans-serif !important;
+}
+.gradio-container > .main, .gradio-container > .main > .wrap { background: transparent !important; }
+#top-bar { padding: 14px 20px; border-bottom: 1px solid rgba(255,255,255,.15); background: rgba(10,11,18,.74); backdrop-filter: blur(26px); align-items: center; }
+.brand-title { color: #f8fafc; font-size: 22px; font-weight: 750; letter-spacing: .04em; }
+.brand-sub { font-size: 12px; color: #b6c0d0; }
 #workspace-row { gap: 12px; padding: 16px; align-items: stretch; }
-.workspace-pane { background: #f8f7f1; border: 1px solid #cbd1c6; border-radius: 4px; padding: 16px; min-width: 250px; }
-.pane-header { font-size: 17px; font-weight: 700; }
+.workspace-pane { background: rgba(10,11,18,.74) !important; border: 1px solid rgba(255,255,255,.14) !important; border-radius: 12px; padding: 16px; min-width: 250px; backdrop-filter: blur(26px); -webkit-backdrop-filter: blur(26px); }
+.pane-header { color: #f8fafc; font-size: 17px; font-weight: 700; }
 #status-pill { min-width: 200px; }
-button, input, textarea, .block { border-radius: 4px !important; }
-button.primary { background: #315b49 !important; color: #f8f7f1 !important; }
+.gradio-container .tabs, .gradio-container .tab-nav, .gradio-container .tabitem { background: transparent !important; color: #e2e8f0 !important; }
+.gradio-container .tab-nav button { color: #cbd5e1 !important; background: transparent !important; }
+.gradio-container .tab-nav button.selected { color: #fff !important; border-color: #a78bfa !important; }
+.gradio-container input, .gradio-container textarea, .gradio-container select { color: #f1f5f9 !important; background: #181a27 !important; }
+.gradio-container .block { color: #e2e8f0; }
+.gradio-container button.primary { background: #6653a5 !important; color: #fff !important; }
 #evidence-panel { max-height: 650px; overflow-y: auto; }
-.loading-state { padding: 12px 0; color: #34443d; font-size: 13px; }
-.skeleton { height: 12px; width: 90%; background: #d5ddd3; margin-top: 12px; border-radius: 2px; }
+.loading-state { padding: 12px 0; color: #cbd5e1; font-size: 13px; }
+.skeleton { height: 12px; width: 90%; background: #3a3e51; margin-top: 12px; border-radius: 3px; }
 .skeleton.short { width: 60%; }
 footer { display: none !important; }
 @media (max-width: 800px) { #workspace-row { display: flex; flex-direction: column; padding: 8px; } .workspace-pane { width: 100% !important; min-width: 0; } }
@@ -408,7 +457,7 @@ with gr.Blocks(
                     dbg_q = gr.Textbox(label="Query", placeholder="Enter a question")
                     dbg_run = gr.Button("Run", variant="primary")
                     dbg_out = gr.HTML(
-                        value='<div style="color:#53645b;font-size:13px;">'
+                        value='<div style="color:#a7b2c4;font-size:13px;">'
                         "Inspect each retrieval stage.</div>"
                     )
                 with gr.Tab("System"):

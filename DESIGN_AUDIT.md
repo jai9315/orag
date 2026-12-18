@@ -74,3 +74,11 @@ reviews, statistics, product capabilities or approved legal claims were added.
   legal review; they do not constitute complete production policies.
 - Optional `ORAG_AUTH` protects only Gradio, not the public API. Cloud storage
   is ephemeral on Render Free. See README for privacy and deployment limits.
+
+## Subsequent production theme update
+
+The later production fix deliberately restores the requested dark Prism Reed
+Glass look, superseding the solid-surface decisions above: radial aurora,
+fluted ridges, grain, frosted panels and dark colour tokens are present again.
+This restores gradients and glassmorphism by explicit request; the earlier
+pattern-elimination findings do not describe the current theme.
