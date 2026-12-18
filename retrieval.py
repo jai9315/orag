@@ -201,7 +201,7 @@ def hybrid_search(
 
 # ── Quick diagnostics ─────────────────────────────────────────────────────────
 
-def search_debug(query: str, n: int = 5) -> dict:
+def search_debug(query: str, n: int = 5, use_reranker: bool = True) -> dict:
     """
     Returns all intermediate results for debugging/evaluation.
     Useful during demo to show judges how retrieval works.
@@ -209,12 +209,12 @@ def search_debug(query: str, n: int = 5) -> dict:
     vector_hits = vectorstore.query(query, n_results=10)
     bm25_hits   = bm25_index.get_bm25().query(query, n_results=10)
     fused       = reciprocal_rank_fusion(vector_hits, bm25_hits)
-    reranked    = rerank(query, fused[:n*2], top_n=n) if fused and DEPLOY_MODE != "cloud" else []
+    reranked    = rerank(query, fused[:n*2], top_n=n) if fused and DEPLOY_MODE != "cloud" and use_reranker else []
 
     return {
         "query": query,
-        "vector_top5":  [{"source": h["source"], "score": h.get("score")} for h in vector_hits[:5]],
-        "bm25_top5":    [{"source": h["source"], "bm25_score": h.get("bm25_score")} for h in bm25_hits[:5]],
-        "rrf_top5":     [{"source": h["source"], "rrf_score": h.get("rrf_score")} for h in fused[:5]],
-        "reranked_top5":[{"source": h["source"], "rerank_score": h.get("rerank_score")} for h in reranked[:5]],
+        "vector_top5":  [{"source": h["source"], "score": h.get("score")} for h in vector_hits[:n]],
+        "bm25_top5":    [{"source": h["source"], "bm25_score": h.get("bm25_score")} for h in bm25_hits[:n]],
+        "rrf_top5":     [{"source": h["source"], "rrf_score": h.get("rrf_score")} for h in fused[:n]],
+        "reranked_top5":[{"source": h["source"], "rerank_score": h.get("rerank_score")} for h in reranked[:n]],
     }

@@ -218,6 +218,7 @@ def highlight_sources(
 
         chunk_copy = dict(chunk)
         chunk_copy["highlighted_html"] = card
+        chunk_copy["highlighted_passage_html"] = body
         result.append(chunk_copy)
 
     return result
