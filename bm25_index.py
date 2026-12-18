@@ -208,9 +208,20 @@ class BM25Index:
 _indexes = {}
 _indexes_lock = RLock()
 
-def get_bm25(user_id: str) -> BM25Index:
+def get_bm25(user_id: str, conversation_id: str) -> BM25Index:
     valid_user_id(user_id)
+    if not isinstance(conversation_id, str) or len(conversation_id) != 32 or any(c not in "0123456789abcdef" for c in conversation_id):
+        raise ValueError("Invalid conversation ID")
+    scope = f"{user_id}/{conversation_id}"
     with _indexes_lock:
-        if user_id not in _indexes:
-            _indexes[user_id] = BM25Index(str(DATA_DIR / user_id / "bm25_index.json"))
-        return _indexes[user_id]
+        if scope not in _indexes:
+            _indexes[scope] = BM25Index(str(DATA_DIR / user_id / conversation_id / "bm25_index.json"))
+        return _indexes[scope]
+
+
+def remove_scope(user_id: str, conversation_id: str):
+    valid_user_id(user_id)
+    if not isinstance(conversation_id, str) or len(conversation_id) != 32 or any(c not in "0123456789abcdef" for c in conversation_id):
+        raise ValueError("Invalid conversation ID")
+    with _indexes_lock:
+        _indexes.pop(f"{user_id}/{conversation_id}", None)

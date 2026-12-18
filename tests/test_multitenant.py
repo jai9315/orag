@@ -1,26 +1,28 @@
-"""Account and document isolation integration tests (offline provider stubs)."""
+"""Per-account, per-conversation storage and endpoint integration coverage."""
 import io
 from pathlib import Path
-from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 import app
 import api
 import auth
 import bm25_index
+import retrieval
 import vectorstore
 
 
-def test_account_storage_and_route_isolation(tmp_path, monkeypatch):
-    monkeypatch.setattr(auth, "DATA_DIR", tmp_path / "vectordb")
-    monkeypatch.setattr(vectorstore, "DATA_DIR", tmp_path / "vectordb")
+def test_conversation_scoped_upload_query_clear_delete(tmp_path, monkeypatch):
+    data_dir = tmp_path / "vectordb"
+    monkeypatch.setattr(auth, "DATA_DIR", data_dir)
+    monkeypatch.setattr(vectorstore, "DATA_DIR", data_dir)
     monkeypatch.setattr(vectorstore, "DEPLOY_MODE", "cloud")
     monkeypatch.setattr(api, "DEPLOY_MODE", "cloud")
+    monkeypatch.setattr(retrieval, "DEPLOY_MODE", "cloud")
     monkeypatch.setattr(api, "UPLOAD_DIR", tmp_path / "uploads")
     bm25_index._indexes.clear()
     monkeypatch.setattr(vectorstore, "_gemini_embed", lambda text, task_type: [1.0, 0.0])
     monkeypatch.setattr(api.ingest, "process_file", lambda path: {
-        "chunks": ["secret alpha document text"], "filename": Path(path).name,
+        "chunks": [f"unique content from {Path(path).name}"], "filename": Path(path).name,
         "file_type": "PDF", "num_chunks": 1,
     })
     monkeypatch.setattr(api.llm_module, "generate", lambda **kw: {
@@ -30,27 +32,41 @@ def test_account_storage_and_route_isolation(tmp_path, monkeypatch):
     monkeypatch.setattr(api.hl, "highlight_sources", lambda answer, chunks: chunks)
     monkeypatch.setattr(api.hl, "highlight_answer_citations", lambda answer, chunks: answer)
 
-    anonymous = TestClient(app.app)
-    assert anonymous.get("/orag-api/documents").status_code == 401
-    assert anonymous.get("/health").status_code == 200
-
-    a, b = TestClient(app.app), TestClient(app.app)
-    assert a.post("/orag-api/auth/register", json={"name":"A", "email":"a@example.com", "password":"passwordA"}).status_code == 200
-    uploaded = a.post("/orag-api/upload", files={"file": ("doc_a.pdf", io.BytesIO(b"test"), "application/pdf")})
-    assert uploaded.status_code == 200, uploaded.text
-    assert a.get("/orag-api/documents").json()[0]["filename"] == "doc_a.pdf"
-    assert b.post("/orag-api/auth/register", json={"name":"B", "email":"b@example.com", "password":"passwordB"}).status_code == 200
-    assert b.get("/orag-api/documents").json() == []
-    query = b.post("/orag-api/query", json={"question":"alpha", "use_reranker":False})
-    assert query.status_code == 200, query.text
-    assert query.json()["retrieved_chunks"] == []
-    assert (tmp_path / "uploads" / a.get("/orag-api/auth/me").json()["id"] / "doc_a.pdf").exists()
-
-    ca = a.post("/orag-api/conversations", json={"title":"private", "messages":[{"text":"A only"}]})
-    assert ca.status_code == 200
-    assert len(a.get("/orag-api/conversations").json()) == 1
-    assert b.get("/orag-api/conversations").json() == []
-    assert a.post("/orag-api/auth/logout").status_code == 200
-    assert a.get("/orag-api/auth/me").status_code == 401
-    assert a.get("/orag-api/documents").status_code == 401
-    anonymous.close(); a.close(); b.close()
+    anon = TestClient(app.app)
+    assert anon.get("/orag-api/documents").status_code == 401
+    assert anon.get("/health").status_code == 200
+    client = TestClient(app.app)
+    assert client.post("/orag-api/auth/register", json={"name":"A", "email":"a@example.com", "password":"passwordA"}).status_code == 200
+    conv1 = client.post("/orag-api/conversations", json={"title":"Chat one"}).json()["id"]
+    conv2 = client.post("/orag-api/conversations", json={"title":"Chat two"}).json()["id"]
+    for cid, filename in ((conv1, "doc1.pdf"), (conv2, "doc2.pdf")):
+        res = client.post("/orag-api/upload", data={"conversation_id":cid}, files={"file": (filename, io.BytesIO(b"fake pdf"), "application/pdf")})
+        assert res.status_code == 200, res.text
+    assert [d["filename"] for d in client.get("/orag-api/documents", params={"conversation_id":conv1}).json()] == ["doc1.pdf"]
+    assert [d["filename"] for d in client.get("/orag-api/documents", params={"conversation_id":conv2}).json()] == ["doc2.pdf"]
+    uid = client.get("/orag-api/auth/me").json()["id"]
+    assert (tmp_path / "uploads" / uid / conv1 / "doc1.pdf").is_file()
+    assert (tmp_path / "uploads" / uid / conv2 / "doc2.pdf").is_file()
+    aggregate = client.get("/orag-api/documents").json()
+    assert {(d["filename"],d["conversation_title"]) for d in aggregate} == {("doc1.pdf","Chat one"),("doc2.pdf","Chat two")}
+    other = TestClient(app.app)
+    assert other.post("/orag-api/auth/register", json={"name":"B", "email":"b@example.com", "password":"passwordB"}).status_code == 200
+    assert other.get("/orag-api/documents", params={"conversation_id":conv1}).status_code == 404
+    assert other.post("/orag-api/query", json={"question":"x", "conversation_id":conv1}).status_code == 404
+    other.close()
+    result = client.post("/orag-api/query", json={"question":"unique content", "conversation_id":conv2, "use_reranker":False})
+    assert result.status_code == 200, result.text
+    assert {c["source"] for c in result.json()["retrieved_chunks"]} == {"doc2.pdf"}
+    assert client.put(f"/orag-api/conversations/{conv2}", json={"title":"Chat two", "messages":[]}).status_code == 200
+    stored = client.get("/orag-api/conversations").json()
+    assert next(c for c in stored if c["id"] == conv2)["messages"]["messages"] == []
+    assert [d["filename"] for d in client.get("/orag-api/documents", params={"conversation_id":conv2}).json()] == ["doc2.pdf"]
+    assert client.delete(f"/orag-api/conversations/{conv1}").status_code == 200
+    assert client.put(f"/orag-api/conversations/{conv1}", json={"title":"gone", "messages":[]}).status_code == 404
+    assert client.get("/orag-api/documents", params={"conversation_id":conv2}).json()[0]["filename"] == "doc2.pdf"
+    assert not (data_dir / uid / conv1).exists()
+    assert not (tmp_path / "uploads" / uid / conv1).exists()
+    assert (data_dir / uid / conv2 / "cloud_vectors.json").is_file()
+    assert client.post("/orag-api/auth/logout").status_code == 200
+    assert client.get("/orag-api/auth/me").status_code == 401
+    client.close(); anon.close()
