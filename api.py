@@ -5,7 +5,7 @@ api.py — FastAPI backend v3 (conversation memory + source highlighting)
 import os
 import shutil
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, HTTPException, Query, Depends, Request, Response
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query, Depends, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, AliasChoices
@@ -41,6 +41,7 @@ class QueryRequest(BaseModel):
     source_filter: str | None = None
     use_reranker: bool = True
     history: list[HistoryItem] = []     # conversation history from client
+    conversation_id: str | None = None
 
 
 class QueryResponse(BaseModel):
@@ -61,6 +62,12 @@ def health():
     llm_ok, models = llm_module.check_llm()
     return {"status": "ok", "deploy_mode": DEPLOY_MODE, "llm_running": llm_ok,
             "ollama_running": llm_ok, "available_models": models if llm_ok else []}
+
+
+def require_conversation(user_id: str, conversation_id: str):
+    if not auth.conversation_exists(user_id, conversation_id):
+        raise HTTPException(404, "Conversation not found")
+    return conversation_id
 
 
 def get_current_user(request: Request):
@@ -96,6 +103,7 @@ class LoginRequest(BaseModel):
 class ConversationRequest(BaseModel):
     title: str = Field(default="New conversation", max_length=200)
     messages: list[dict] = Field(default_factory=list)
+    history: list[dict] = Field(default_factory=list)
 
 
 def set_session(response: Response, request: Request, user):
@@ -143,21 +151,28 @@ def list_conversations(current_user: dict = Depends(get_current_user)):
 
 @app.post("/conversations")
 def create_conversation(payload: ConversationRequest, current_user: dict = Depends(get_current_user)):
-    cid = auth.create_conversation(current_user["id"], payload.title, payload.messages)
-    return {"id": cid, "title": payload.title, "messages": payload.messages}
+    cid = auth.create_conversation(current_user["id"], payload.title, {"messages": payload.messages, "history": payload.history})
+    return {"id": cid, "title": payload.title, "messages": payload.messages, "history": payload.history}
 
 
 @app.put("/conversations/{conv_id}")
 def update_conversation(conv_id: str, payload: ConversationRequest, current_user: dict = Depends(get_current_user)):
-    if not auth.update_conversation(current_user["id"], conv_id, payload.title, payload.messages):
+    if not auth.update_conversation(current_user["id"], conv_id, payload.title, {"messages": payload.messages, "history": payload.history}):
         raise HTTPException(404, "Conversation not found")
-    return {"id": conv_id, "title": payload.title, "messages": payload.messages}
+    return {"id": conv_id, "title": payload.title, "messages": payload.messages, "history": payload.history}
 
 
 @app.delete("/conversations/{conv_id}")
 def delete_conversation(conv_id: str, current_user: dict = Depends(get_current_user)):
-    if not auth.delete_conversation(current_user["id"], conv_id):
+    if not auth.conversation_exists(current_user["id"], conv_id):
         raise HTTPException(404, "Conversation not found")
+    uid = auth.valid_user_id(current_user["id"])
+    if not auth.delete_conversation(uid, conv_id):
+        raise HTTPException(404, "Conversation not found")
+    shutil.rmtree(UPLOAD_DIR / uid / conv_id, ignore_errors=True)
+    shutil.rmtree(auth.DATA_DIR / uid / conv_id, ignore_errors=True)
+    bm25_index.remove_scope(uid, conv_id)
+    vectorstore.remove_scope(uid, conv_id)
     return {"status": "deleted"}
 
 
@@ -179,14 +194,15 @@ def legal_page(title, body):
 
 @app.post("/upload")
 @synchronized
-def upload_file(file: UploadFile = File(...), overwrite: bool = Query(False), current_user: dict = Depends(get_current_user)):
+def upload_file(file: UploadFile = File(...), conversation_id: str = Form(...), overwrite: bool = Query(False), current_user: dict = Depends(get_current_user)):
+    user_id = current_user["id"]
+    conversation_id = require_conversation(user_id, conversation_id)
     ext = Path(file.filename).suffix.lower()
     if ext not in ingest.SUPPORTED_FORMATS:
         raise HTTPException(400, f"Unsupported: {ext}")
 
     safe_name = Path(file.filename).name
-    user_id = current_user["id"]
-    user_dir = UPLOAD_DIR / auth.valid_user_id(user_id)
+    user_dir = UPLOAD_DIR / auth.valid_user_id(user_id) / conversation_id
     user_dir.mkdir(parents=True, exist_ok=True)
     save_path = user_dir / safe_name
     with open(save_path, "wb") as f:
@@ -194,8 +210,8 @@ def upload_file(file: UploadFile = File(...), overwrite: bool = Query(False), cu
 
     try:
         result     = ingest.process_file(str(save_path))
-        vec_added  = vectorstore.add_document(result["chunks"], result["filename"], result["file_type"], overwrite=overwrite, user_id=user_id)
-        bm25_added = bm25_index.get_bm25(user_id).add_documents(result["chunks"], result["filename"], result["file_type"], overwrite=overwrite)
+        vec_added  = vectorstore.add_document(result["chunks"], result["filename"], result["file_type"], overwrite=overwrite, user_id=user_id, conversation_id=conversation_id)
+        bm25_added = bm25_index.get_bm25(user_id, conversation_id).add_documents(result["chunks"], result["filename"], result["file_type"], overwrite=overwrite)
         already    = vec_added == 0 and bm25_added == 0
         return {
             "filename":    result["filename"],
@@ -213,6 +229,9 @@ def upload_file(file: UploadFile = File(...), overwrite: bool = Query(False), cu
 @app.post("/query", response_model=QueryResponse)
 @synchronized
 def query_documents(req: QueryRequest, current_user: dict = Depends(get_current_user)):
+    conversation_id = require_conversation(current_user["id"], req.conversation_id)
+    if not vectorstore.list_documents(user_id=current_user["id"], conversation_id=conversation_id):
+        raise HTTPException(400, "Upload a file to this chat before asking a question.")
     if not req.question.strip():
         raise HTTPException(400, "Question cannot be empty")
 
@@ -226,6 +245,7 @@ def query_documents(req: QueryRequest, current_user: dict = Depends(get_current_
         source_filter=req.source_filter,
         use_reranker=req.use_reranker,
         user_id=current_user["id"],
+        conversation_id=conversation_id,
     )
 
     # ── Generation (with history) ─────────────────────────────────────────────
@@ -256,26 +276,41 @@ def query_documents(req: QueryRequest, current_user: dict = Depends(get_current_
 @app.post("/debug/search")
 @synchronized
 def debug_search(req: QueryRequest, current_user: dict = Depends(get_current_user)):
-    return retrieval.search_debug(req.question, n=req.n_results, use_reranker=req.use_reranker, user_id=current_user["id"])
+    conversation_id = req.conversation_id or next(iter(auth.conversation_titles(current_user["id"])), None)
+    if conversation_id is None:
+        raise HTTPException(404, "Create a conversation before running retrieval debug")
+    conversation_id = require_conversation(current_user["id"], conversation_id)
+    return retrieval.search_debug(req.question, n=req.n_results, use_reranker=req.use_reranker, user_id=current_user["id"], conversation_id=conversation_id)
 
 
 # ── Document management ───────────────────────────────────────────────────────
 
 @app.get("/documents")
 @synchronized
-def list_documents(current_user: dict = Depends(get_current_user)):
-    return vectorstore.list_documents(user_id=current_user["id"])
+def list_documents(conversation_id: str | None = Query(None), current_user: dict = Depends(get_current_user)):
+    uid = current_user["id"]
+    titles = auth.conversation_titles(uid)
+    if conversation_id is not None:
+        conversation_id = require_conversation(uid, conversation_id)
+        return [{**d, "conversation_id": conversation_id, "conversation_title": titles[conversation_id]}
+                for d in vectorstore.list_documents(user_id=uid, conversation_id=conversation_id)]
+    documents = []
+    for cid, title in titles.items():
+        documents.extend({**d, "conversation_id": cid, "conversation_title": title}
+                         for d in vectorstore.list_documents(user_id=uid, conversation_id=cid))
+    return documents
 
 
 @app.delete("/documents/{filename}")
 @synchronized
-def delete_document(filename: str, current_user: dict = Depends(get_current_user)):
+def delete_document(filename: str, conversation_id: str = Query(...), current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
-    v = vectorstore.delete_document(filename, user_id=user_id)
-    b = bm25_index.get_bm25(user_id).delete_document(filename)
+    conversation_id = require_conversation(user_id, conversation_id)
+    v = vectorstore.delete_document(filename, user_id=user_id, conversation_id=conversation_id)
+    b = bm25_index.get_bm25(user_id, conversation_id).delete_document(filename)
     if v == 0 and b == 0:
         raise HTTPException(404, f"{filename} not found")
-    p = UPLOAD_DIR / auth.valid_user_id(user_id) / Path(filename).name
+    p = UPLOAD_DIR / auth.valid_user_id(user_id) / conversation_id / Path(filename).name
     if p.exists():
         p.unlink()
     return {"filename": filename, "vec_deleted": v, "bm25_deleted": b, "status": "deleted"}
@@ -283,9 +318,10 @@ def delete_document(filename: str, current_user: dict = Depends(get_current_user
 
 @app.get("/stats")
 @synchronized
-def get_stats(current_user: dict = Depends(get_current_user)):
+def get_stats(conversation_id: str = Query(...), current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
-    return {"vectorstore": vectorstore.get_stats(user_id=user_id), "bm25": bm25_index.get_bm25(user_id).stats()}
+    conversation_id = require_conversation(user_id, conversation_id)
+    return {"vectorstore": vectorstore.get_stats(user_id=user_id, conversation_id=conversation_id), "bm25": bm25_index.get_bm25(user_id, conversation_id).stats()}
 
 
 if __name__ == "__main__":

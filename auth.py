@@ -150,3 +150,15 @@ def update_conversation(user_id, cid, title, messages):
 def delete_conversation(user_id, cid):
     with db() as con:
         return con.execute("DELETE FROM conversations WHERE id=? AND user_id=?", (cid, valid_user_id(user_id))).rowcount > 0
+
+
+def conversation_exists(user_id, cid):
+    if not isinstance(cid, str) or not re.fullmatch(r"[0-9a-f]{32}", cid):
+        return False
+    with db() as con:
+        return con.execute("SELECT 1 FROM conversations WHERE id=? AND user_id=?", (cid, valid_user_id(user_id))).fetchone() is not None
+
+
+def conversation_titles(user_id):
+    with db() as con:
+        return {r["id"]: r["title"] for r in con.execute("SELECT id,title FROM conversations WHERE user_id=?", (valid_user_id(user_id),))}

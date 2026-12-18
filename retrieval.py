@@ -139,7 +139,7 @@ def hybrid_search(
     use_reranker: bool = True,
     vector_k: int = 10,     # Retrieve more than needed before reranking
     bm25_k: int = 10,
-    *, user_id: str,
+    *, user_id: str, conversation_id: str,
 ) -> list[dict]:
     """
     Full hybrid retrieval pipeline.
@@ -164,9 +164,10 @@ def hybrid_search(
         n_results=vector_k,
         source_filter=source_filter,
         user_id=user_id,
+        conversation_id=conversation_id,
     )
 
-    bm25_hits = bm25_index.get_bm25(user_id).query(
+    bm25_hits = bm25_index.get_bm25(user_id, conversation_id).query(
         query_text=query,
         n_results=bm25_k,
         source_filter=source_filter,
@@ -203,13 +204,13 @@ def hybrid_search(
 
 # ── Quick diagnostics ─────────────────────────────────────────────────────────
 
-def search_debug(query: str, n: int = 5, use_reranker: bool = True, *, user_id: str) -> dict:
+def search_debug(query: str, n: int = 5, use_reranker: bool = True, *, user_id: str, conversation_id: str) -> dict:
     """
     Returns all intermediate results for debugging/evaluation.
     Useful during demo to show judges how retrieval works.
     """
-    vector_hits = vectorstore.query(query, n_results=10, user_id=user_id)
-    bm25_hits   = bm25_index.get_bm25(user_id).query(query, n_results=10)
+    vector_hits = vectorstore.query(query, n_results=10, user_id=user_id, conversation_id=conversation_id)
+    bm25_hits   = bm25_index.get_bm25(user_id, conversation_id).query(query, n_results=10)
     fused       = reciprocal_rank_fusion(vector_hits, bm25_hits)
     reranked    = rerank(query, fused[:n*2], top_n=n) if fused and DEPLOY_MODE != "cloud" and use_reranker else []
 
