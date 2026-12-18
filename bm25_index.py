@@ -13,6 +13,8 @@ import re
 import math
 from pathlib import Path
 from collections import defaultdict
+from threading import RLock
+from auth import DATA_DIR, valid_user_id
 
 BM25_STORE = "./vectordb/bm25_store.json"
 
@@ -202,11 +204,13 @@ class BM25Index:
         }
 
 
-# ── Singleton ────────────────────────────────────────────────────────────────
-_bm25 = None
+# Lazily maintained per-account indexes.
+_indexes = {}
+_indexes_lock = RLock()
 
-def get_bm25() -> BM25Index:
-    global _bm25
-    if _bm25 is None:
-        _bm25 = BM25Index()
-    return _bm25
+def get_bm25(user_id: str) -> BM25Index:
+    valid_user_id(user_id)
+    with _indexes_lock:
+        if user_id not in _indexes:
+            _indexes[user_id] = BM25Index(str(DATA_DIR / user_id / "bm25_index.json"))
+        return _indexes[user_id]

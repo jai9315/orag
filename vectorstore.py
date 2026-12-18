@@ -16,6 +16,7 @@ import threading
 import tempfile
 from functools import wraps
 from pathlib import Path
+from auth import valid_user_id, DATA_DIR
 
 DEPLOY_MODE = os.getenv("DEPLOY_MODE", "local").lower()
 
@@ -37,32 +38,29 @@ GEMINI_URL = (
 # ── Local backend (ChromaDB, lazy imports) ────────────────────────────────────
 
 _client = None
-_collection = None
+_collections = {}
+_collection_lock = threading.RLock()
 
 
-def _get_collection():
-    global _client, _collection
-    if _collection is None:
-        import chromadb
-        from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
-
-        print(f"[VectorStore] Initializing ChromaDB at {PERSIST_DIR}")
-        embedding_fn = SentenceTransformerEmbeddingFunction(
-            model_name=EMBED_MODEL,
-            device="cpu",
-        )
-        _client = chromadb.PersistentClient(path=PERSIST_DIR)
-        _collection = _client.get_or_create_collection(
-            name=COLLECTION_NAME,
-            embedding_function=embedding_fn,
-            metadata={"hnsw:space": "cosine"},
-        )
-        print(f"[VectorStore] Collection ready — {_collection.count()} docs indexed")
-    return _collection
+def _get_collection(user_id):
+    global _client
+    valid_user_id(user_id)
+    with _collection_lock:
+        if user_id not in _collections:
+            import chromadb
+            from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
+            if _client is None:
+                _client = chromadb.PersistentClient(path=PERSIST_DIR)
+            _collections[user_id] = _client.get_or_create_collection(
+                name=f"orag_{user_id}",
+                embedding_function=SentenceTransformerEmbeddingFunction(model_name=EMBED_MODEL, device="cpu"),
+                metadata={"hnsw:space": "cosine"},
+            )
+        return _collections[user_id]
 
 
-def _local_add(chunks, filename, file_type, overwrite=False):
-    collection = _get_collection()
+def _local_add(chunks, filename, file_type, overwrite=False, *, user_id):
+    collection = _get_collection(user_id)
     ids = [str(uuid.uuid4()) for _ in chunks]
     metadatas = [
         {"source": filename, "file_type": file_type, "chunk_index": i}
@@ -86,8 +84,8 @@ def _local_add(chunks, filename, file_type, overwrite=False):
     return len(chunks)
 
 
-def _local_delete(filename):
-    collection = _get_collection()
+def _local_delete(filename, *, user_id):
+    collection = _get_collection(user_id)
     existing = collection.get(where={"source": filename})
     if existing["ids"]:
         collection.delete(ids=existing["ids"])
@@ -96,8 +94,8 @@ def _local_delete(filename):
     return 0
 
 
-def _local_query(query_text, n_results=5, source_filter=None):
-    collection = _get_collection()
+def _local_query(query_text, n_results=5, source_filter=None, *, user_id):
+    collection = _get_collection(user_id)
     if collection.count() == 0:
         return []
     where = {"source": source_filter} if source_filter else None
@@ -123,8 +121,8 @@ def _local_query(query_text, n_results=5, source_filter=None):
     return hits
 
 
-def _local_list():
-    collection = _get_collection()
+def _local_list(*, user_id):
+    collection = _get_collection(user_id)
     if collection.count() == 0:
         return []
     all_meta = collection.get(include=["metadatas"])["metadatas"]
@@ -137,9 +135,9 @@ def _local_list():
     return list(seen.values())
 
 
-def _local_stats():
-    collection = _get_collection()
-    docs = _local_list()
+def _local_stats(*, user_id):
+    collection = _get_collection(user_id)
+    docs = _local_list(user_id=user_id)
     return {
         "total_chunks": collection.count(),
         "total_files": len(docs),
@@ -158,8 +156,8 @@ def _locked(fn):
     return wrapper
 
 
-def _cloud_load() -> list[dict]:
-    p = Path(CLOUD_STORE)
+def _cloud_load(user_id) -> list[dict]:
+    p = DATA_DIR / valid_user_id(user_id) / "cloud_vectors.json"
     if p.exists():
         with open(p) as f:
             data = json.load(f)
@@ -167,8 +165,8 @@ def _cloud_load() -> list[dict]:
     return []
 
 
-def _cloud_save(docs: list[dict]):
-    p = Path(CLOUD_STORE)
+def _cloud_save(docs: list[dict], user_id):
+    p = DATA_DIR / valid_user_id(user_id) / "cloud_vectors.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_path = tempfile.mkstemp(dir=p.parent, prefix=".vectors-", suffix=".tmp")
     try:
@@ -213,8 +211,8 @@ def _gemini_embed(text: str, task_type: str) -> list[float]:
 
 
 @_locked
-def _cloud_add(chunks, filename, file_type, overwrite=False):
-    docs = _cloud_load()
+def _cloud_add(chunks, filename, file_type, overwrite=False, *, user_id):
+    docs = _cloud_load(user_id)
     existing = [d for d in docs if d["source"] == filename]
     if existing:
         if not overwrite:
@@ -231,27 +229,27 @@ def _cloud_add(chunks, filename, file_type, overwrite=False):
             "chunk_index": i,
             "embedding": _gemini_embed(text, "RETRIEVAL_DOCUMENT"),
         })
-    _cloud_save(docs)
+    _cloud_save(docs, user_id)
     print(f"[VectorStore:cloud] Added {len(chunks)} chunks from {filename}")
     return len(chunks)
 
 
 @_locked
-def _cloud_delete(filename):
-    docs = _cloud_load()
+def _cloud_delete(filename, *, user_id):
+    docs = _cloud_load(user_id)
     kept = [d for d in docs if d["source"] != filename]
     removed = len(docs) - len(kept)
     if removed:
-        _cloud_save(kept)
+        _cloud_save(kept, user_id)
         print(f"[VectorStore:cloud] Deleted {removed} chunks for {filename}")
     return removed
 
 
 @_locked
-def _cloud_query(query_text, n_results=5, source_filter=None):
+def _cloud_query(query_text, n_results=5, source_filter=None, *, user_id):
     import numpy as np
 
-    docs = _cloud_load()
+    docs = _cloud_load(user_id)
     if not docs:
         return []
     candidates = [d for d in docs if d["source"] == source_filter] if source_filter else docs
@@ -280,8 +278,8 @@ def _cloud_query(query_text, n_results=5, source_filter=None):
 
 
 @_locked
-def _cloud_list():
-    docs = _cloud_load()
+def _cloud_list(*, user_id):
+    docs = _cloud_load(user_id)
     seen = {}
     for d in docs:
         src = d["source"]
@@ -292,9 +290,9 @@ def _cloud_list():
 
 
 @_locked
-def _cloud_stats():
-    docs = _cloud_load()
-    files = _cloud_list()
+def _cloud_stats(*, user_id):
+    docs = _cloud_load(user_id)
+    files = _cloud_list(user_id=user_id)
     return {
         "total_chunks": len(docs),
         "total_files": len(files),
@@ -304,31 +302,27 @@ def _cloud_stats():
 
 # ── Public API (same signatures in both modes) ────────────────────────────────
 
-def add_document(chunks: list[str], filename: str, file_type: str, overwrite: bool = False) -> int:
-    if DEPLOY_MODE == "cloud":
-        return _cloud_add(chunks, filename, file_type, overwrite=overwrite)
-    return _local_add(chunks, filename, file_type, overwrite=overwrite)
+def add_document(chunks: list[str], filename: str, file_type: str, overwrite: bool = False, *, user_id: str) -> int:
+    valid_user_id(user_id)
+    fn = _cloud_add if DEPLOY_MODE == "cloud" else _local_add
+    return fn(chunks, filename, file_type, overwrite=overwrite, user_id=user_id)
 
 
-def delete_document(filename: str) -> int:
-    if DEPLOY_MODE == "cloud":
-        return _cloud_delete(filename)
-    return _local_delete(filename)
+def delete_document(filename: str, *, user_id: str) -> int:
+    valid_user_id(user_id)
+    return (_cloud_delete if DEPLOY_MODE == "cloud" else _local_delete)(filename, user_id=user_id)
 
 
-def query(query_text: str, n_results: int = 5, source_filter: str | None = None) -> list[dict]:
-    if DEPLOY_MODE == "cloud":
-        return _cloud_query(query_text, n_results=n_results, source_filter=source_filter)
-    return _local_query(query_text, n_results=n_results, source_filter=source_filter)
+def query(query_text: str, n_results: int = 5, source_filter: str | None = None, *, user_id: str) -> list[dict]:
+    valid_user_id(user_id)
+    return (_cloud_query if DEPLOY_MODE == "cloud" else _local_query)(query_text, n_results=n_results, source_filter=source_filter, user_id=user_id)
 
 
-def list_documents() -> list[dict]:
-    if DEPLOY_MODE == "cloud":
-        return _cloud_list()
-    return _local_list()
+def list_documents(*, user_id: str) -> list[dict]:
+    valid_user_id(user_id)
+    return (_cloud_list if DEPLOY_MODE == "cloud" else _local_list)(user_id=user_id)
 
 
-def get_stats() -> dict:
-    if DEPLOY_MODE == "cloud":
-        return _cloud_stats()
-    return _local_stats()
+def get_stats(*, user_id: str) -> dict:
+    valid_user_id(user_id)
+    return (_cloud_stats if DEPLOY_MODE == "cloud" else _local_stats)(user_id=user_id)
