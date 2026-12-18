@@ -160,24 +160,30 @@ setup above. For a single-process deployment, install `requirements-cloud.txt`,
 set `DEPLOY_MODE=cloud`, `GROQ_API_KEY`, and `GEMINI_API_KEY`, then run
 `python app.py`. `PORT` defaults to 7860 and `GROQ_MODEL` defaults to
 `openai/gpt-oss-20b`. The included Dockerfile and `render.yaml` provide a
-Render blueprint; configure the two keys in Render. `huggingface-hub<1` is
-pinned for Gradio 4.44 compatibility. Cloud mode sends document chunks and
+Render blueprint; configure the two keys in Render. The single-process app
+serves the custom UI; Gradio remains optional for the separate local launcher.
+Cloud mode sends document chunks and
 queries to Gemini, conversation context to Groq, and audio to Groq; it skips
 the local reranker. Health reports key presence, not provider connectivity.
 
-**Security and persistence:** `ORAG_AUTH=user:password` protects the mounted
-Gradio interface only. The original API endpoints remain public, including
-upload, query, list and delete, so do not expose sensitive documents or treat
-this as API authentication. Deploy behind an authenticated gateway for
-private use. Render Free's filesystem is ephemeral: uploads and indexes are
-lost on restart/redeploy. The JSON vector store loads vectors in memory and has
-no corpus or file-size limit; under-512 MB operation is not guaranteed for
-large corpora or OCR/audio processing. Free API quotas, supported formats and
-provider availability apply. The `/terms` and `/privacy` notices are drafts:
-an operator must publish legally reviewed, deployment-specific policies.
+**Security and persistence:** `ORAG_AUTH=user:password` enables a shared
+sign-in for the single-process UI and protects `/orag-api` routes with a signed,
+HttpOnly session cookie. Set a strong `ORAG_SESSION_SECRET` for stable sessions
+across restarts; otherwise sessions are invalidated on restart. Cookies are
+Secure in cloud mode, so use HTTPS. `/health` stays public for Render and
+includes index statistics. The standalone `api.py` server does not enforce
+this app's session authentication. This basic shared-account setup is not a
+replacement for a full identity service or per-user isolation.
 
-In single-process mode the document API is mounted under `/orag-api` (for
-example, `/orag-api/upload` and `/orag-api/documents`); `/upload` belongs to
-Gradio's temporary file uploader. The Render health check remains `/health`.
-When running `api.py` standalone, API endpoints remain at the root. Gradio's
-optional authentication still does not protect the document API.
+Render Free's filesystem is ephemeral: uploads and indexes are lost on
+restart/redeploy. The JSON vector store loads vectors in memory and has no
+corpus or file-size limit; under-512 MB operation is not guaranteed for large
+corpora or OCR/audio processing. Free API quotas, supported formats and provider
+availability apply. The `/terms` and `/privacy` notices are drafts: an operator
+must publish legally reviewed, deployment-specific policies.
+
+In single-process mode the document API is mounted under `/orag-api`, for
+example `/orag-api/upload` and `/orag-api/documents`. The Render health check
+remains `/health`. When running `api.py` standalone, API endpoints remain at
+the root. The optional Gradio frontend can still be run separately using the
+local requirements; it is not installed in the cloud image.

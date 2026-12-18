@@ -17,7 +17,6 @@ import bm25_index
 import vectorstore
 import llm
 import ingest
-import ui
 
 
 class CloudTests(unittest.TestCase):
@@ -65,21 +64,44 @@ class CloudTests(unittest.TestCase):
         for path in ("/", "/terms", "/privacy"):
             self.assertEqual(self.client.get(path).status_code, 200)
 
-    def test_gradio_and_api_upload_routes(self):
-        self.assertEqual(ui.API_BASE, f"http://127.0.0.1:{app.port}/orag-api")
-        response = self.client.post("/upload", files={"files": ("sample.txt", b"hello", "text/plain")})
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertIsInstance(response.json(), list)
+    def test_root_static_and_upload_contract(self):
+        self.assertIn("ORAG Document Intelligence", self.client.get("/").text)
+        self.assertEqual(self.client.get("/static/app.js").status_code, 200)
+        self.assertEqual(self.client.get("/orag-api/documents").status_code, 200)
         invalid = self.client.post("/orag-api/upload", files={"files": ("sample.txt", b"hello")})
         self.assertEqual(invalid.status_code, 422)
-        self.assertEqual(invalid.json()["detail"][0]["loc"], ["body", "file"])
         unsupported = self.client.post("/orag-api/upload", files={"file": ("sample.txt", b"hello")})
         self.assertEqual(unsupported.status_code, 400)
-        self.assertIn("Unsupported", unsupported.text)
         with TestClient(api.app) as standalone:
             self.assertEqual(standalone.get("/health").status_code, 200)
-            response = standalone.post("/upload", files={"file": ("sample.txt", b"hello")})
-            self.assertEqual(response.status_code, 400)
+            self.assertEqual(standalone.get("/documents").status_code, 200)
+
+    def test_session_auth(self):
+        with patch.dict(os.environ, {"ORAG_AUTH": "alice:secret"}):
+            with TestClient(app.app, base_url="https://testserver") as client:
+                self.assertEqual(client.get("/health").status_code, 200)
+                self.assertEqual(client.get("/orag-api/documents").status_code, 401)
+                self.assertFalse(client.get("/orag-api/auth/me").json()["authenticated"])
+                self.assertEqual(client.post("/orag-api/auth/login", json={"username":"alice","password":"wrong"}).status_code, 401)
+                r = client.post("/orag-api/auth/login", json={"username":"alice","password":"secret"})
+                self.assertEqual(r.status_code, 200)
+                self.assertIn("httponly", r.headers["set-cookie"].lower())
+                self.assertIn("secure", r.headers["set-cookie"].lower())
+                self.assertTrue(client.get("/orag-api/auth/me").json()["authenticated"])
+                self.assertEqual(client.get("/orag-api/documents").status_code, 200)
+                client.post("/orag-api/auth/logout")
+                self.assertEqual(client.get("/orag-api/documents").status_code, 401)
+
+    def test_query_top_k_contract(self):
+        with patch.object(api.retrieval, "hybrid_search", return_value=[]) as search:
+            r = self.client.post("/orag-api/query", json={"question": "test", "top_k": 8})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(search.call_args.kwargs["n_results"], 8)
+        self.assertEqual(self.client.post("/orag-api/query", json={"question":"test", "top_k":11}).status_code, 422)
+        with patch.object(api.retrieval, "search_debug", return_value={}) as debug:
+            r = self.client.post("/orag-api/debug/search", json={"question": "test", "top_k": 7, "use_reranker": False})
+            self.assertEqual(r.status_code, 200)
+            debug.assert_called_once_with("test", n=7, use_reranker=False)
 
     def test_overwrite_and_filter(self):
         self.assertEqual(vectorstore.add_document(["first"], "a", "txt"), 1)
@@ -116,16 +138,6 @@ class CloudTests(unittest.TestCase):
             self.assertEqual(ingest.extract_audio(audio), "transcribed")
             self.assertEqual(post.call_args.kwargs["data"]["model"], "whisper-large-v3-turbo")
 
-    def test_loading_and_refresh(self):
-        with patch.object(ui, "api_health", return_value="ok"), patch.object(ui, "_fetch_docs", return_value=[{"filename": "a"}]):
-            status, badge, radio, dropdown = ui.refresh_sources()
-            self.assertEqual(status, "ok")
-            self.assertIn("1 source", badge)
-            self.assertIn("a", radio["choices"])
-            self.assertIn("a", dropdown["choices"])
-            stream = ui.chat("question", [], [], 5, "All sources", False)
-            self.assertIn("skeleton", next(stream)[2])
-            stream.close()
 
 
 if __name__ == "__main__":

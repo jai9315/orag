@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, AliasChoices
 
 import ingest
 import vectorstore
@@ -35,7 +35,7 @@ class HistoryItem(BaseModel):
 
 class QueryRequest(BaseModel):
     question: str
-    n_results: int = 5
+    n_results: int = Field(default=5, ge=1, le=10, validation_alias=AliasChoices("n_results", "top_k"))
     source_filter: str | None = None
     use_reranker: bool = True
     history: list[HistoryItem] = []     # conversation history from client
@@ -156,7 +156,7 @@ def query_documents(req: QueryRequest):
 
 @app.post("/debug/search")
 def debug_search(req: QueryRequest):
-    return retrieval.search_debug(req.question, n=req.n_results)
+    return retrieval.search_debug(req.question, n=req.n_results, use_reranker=req.use_reranker)
 
 
 # ── Document management ───────────────────────────────────────────────────────
