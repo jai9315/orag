@@ -48,7 +48,13 @@ def extract_pdf_pages(filepath: str) -> list[tuple[int, str]]:
                     raise ValueError("PDF exceeds the OCR page limit")
                 pix = page.get_pixmap(dpi=200)
                 img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                text = pytesseract.image_to_string(img).strip()
+                win_tess = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+                if os.name == "nt" and os.path.exists(win_tess):
+                    pytesseract.pytesseract.tesseract_cmd = win_tess
+                try:
+                    text = pytesseract.image_to_string(img).strip()
+                except pytesseract.TesseractNotFoundError:
+                    text = ""
             if text:
                 parts.append((page_num, text))
     return parts

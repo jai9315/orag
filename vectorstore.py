@@ -248,8 +248,17 @@ def _gemini_embed_batch(texts: list[str]) -> list[list[float]]:
         requests = [{"model": f"models/{GEMINI_MODEL}", "content": {"parts": [{"text": t}]},
                      "taskType": "RETRIEVAL_DOCUMENT", "outputDimensionality": GEMINI_DIM} for t in batch]
         try:
-            resp = privacy.guarded_request("POST", GEMINI_URL.replace(":embedContent", ":batchEmbedContents"), capability="embeddings",
-                              headers={"x-goog-api-key": key}, json={"requests": requests}, timeout=60)
+            import time
+            batch_url = GEMINI_URL.replace(":embedContent", ":batchEmbedContents")
+            for attempt in range(4):
+                resp = privacy.guarded_request("POST", batch_url, capability="embeddings",
+                                  headers={"x-goog-api-key": key}, json={"requests": requests}, timeout=60)
+                if getattr(resp, "status_code", None) != 429 or attempt == 3:
+                    break
+                ra = (getattr(resp, "headers", None) or {}).get("Retry-After")
+                try: wait = min(max(float(ra), 1.0), 60.0) if ra else min(5.0 * (2 ** attempt), 35.0)
+                except ValueError: wait = min(5.0 * (2 ** attempt), 35.0)
+                time.sleep(wait)
             resp.raise_for_status()
             embeddings = resp.json()["embeddings"]
             if len(embeddings) != len(batch):
