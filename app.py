@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 import api
 
 BASE_DIR = Path(__file__).resolve().parent
-app = FastAPI(title="ORAG")
+app = FastAPI(title="ORAG", lifespan=api.lifespan)
 
 @app.get("/health")
 def health():

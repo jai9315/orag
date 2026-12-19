@@ -14,9 +14,10 @@ import math
 from pathlib import Path
 from collections import defaultdict
 from threading import RLock
-from auth import DATA_DIR, valid_user_id
+from auth import valid_user_id
+from config import DATA_DIR
+from ingest import normalize_passages
 
-BM25_STORE = "./vectordb/bm25_store.json"
 
 # ── Tokenizer ────────────────────────────────────────────────────────────────
 
@@ -44,7 +45,7 @@ class BM25Index:
     Rebuilds inverted index in memory on load (fast for <100k chunks).
     """
 
-    def __init__(self, store_path: str = BM25_STORE):
+    def __init__(self, store_path: str = str(DATA_DIR / "bm25_store.json")):
         self.store_path = store_path
         Path(store_path).parent.mkdir(parents=True, exist_ok=True)
 
@@ -100,14 +101,8 @@ class BM25Index:
             self.docs = [d for d in self.docs if d["source"] != filename]
 
         new_docs = []
-        for i, text in enumerate(chunks):
-            new_docs.append({
-                "id": f"{filename}::{i}",
-                "text": text,
-                "source": filename,
-                "file_type": file_type,
-                "tokens": tokenize(text),
-            })
+        for passage in normalize_passages(chunks, filename):
+            new_docs.append({**passage, "id": passage["passage_id"], "file_type": file_type, "tokens": tokenize(passage["text"])})
 
         self.docs.extend(new_docs)
         self._rebuild_index()
@@ -186,6 +181,9 @@ class BM25Index:
                     "file_type": doc["file_type"],
                     "bm25_score": round(score, 4),
                     "id": doc["id"],
+                    "passage_id": doc.get("passage_id", doc["id"]),
+                    "chunk_index": doc.get("chunk_index", int(doc["id"].rsplit("::", 1)[-1]) if doc["id"].rsplit("::", 1)[-1].isdigit() else 0),
+                    "page_number": doc.get("page_number"),
                 })
 
         scored.sort(key=lambda x: x["bm25_score"], reverse=True)

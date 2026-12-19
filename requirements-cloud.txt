@@ -9,4 +9,4 @@ pytesseract==0.3.13
 Pillow==10.4.0
 numpy>=1.26.4,<2.3
 langchain-text-splitters==0.3.0
-itsdangerous>=2.2,<3
+networkx==3.4.2

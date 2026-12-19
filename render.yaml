@@ -13,4 +13,5 @@ services:
         sync: false
       - key: GROQ_MODEL
         value: openai/gpt-oss-20b
-      # ORAG_AUTH is optional; set it manually to user:password if desired.
+      - key: SESSION_SECRET
+        generateValue: true

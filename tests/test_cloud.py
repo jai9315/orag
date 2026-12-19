@@ -7,6 +7,7 @@ def test_cloud_vectors_are_conversation_scoped(tmp_path, monkeypatch):
     monkeypatch.setattr(vectorstore, "DATA_DIR", tmp_path)
     monkeypatch.setattr(vectorstore, "DEPLOY_MODE", "cloud")
     monkeypatch.setattr(vectorstore, "_gemini_embed", lambda text, task_type: [1.0, 0.0])
+    monkeypatch.setattr(vectorstore, "_gemini_embed_batch", lambda texts: [[1.0, 0.0] for _ in texts])
     uid, conv1, conv2 = "a" * 32, "b" * 32, "c" * 32
     assert vectorstore.add_document(["one"], "same.pdf", "PDF", user_id=uid, conversation_id=conv1) == 1
     assert vectorstore.add_document(["two"], "same.pdf", "PDF", user_id=uid, conversation_id=conv2) == 1

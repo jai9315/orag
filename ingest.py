@@ -4,6 +4,7 @@ Handles: PDF, DOCX, Images (OCR), Audio (Whisper STT)
 """
 
 import os
+import privacy
 
 import fitz                          # PyMuPDF
 import docx
@@ -12,7 +13,7 @@ from PIL import Image
 from pathlib import Path
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-DEPLOY_MODE = os.getenv("DEPLOY_MODE", "local").lower()
+from config import DEPLOY_MODE, WHISPER_DEVICE, OCR_MAX_PAGES
 
 # ── Whisper model (loaded once, reused; local mode only) ─────────────────────
 # "base" = good balance of speed/accuracy on 4GB VRAM
@@ -23,34 +24,38 @@ def _get_whisper():
     global _whisper_model
     if _whisper_model is None:
         import whisper  # lazy: cloud mode must run without PyTorch/whisper
-        print("[Whisper] Loading model (base)...")
-        _whisper_model = whisper.load_model("base")
+        print("[Whisper] Loading cached model (base)...")
+        cache_root = Path(os.getenv("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "whisper"
+        model_path = cache_root / "base.pt"
+        if not model_path.is_file():
+            raise RuntimeError("Whisper base model is not cached; install it before offline use")
+        _whisper_model = whisper.load_model(str(model_path), device=WHISPER_DEVICE)
     return _whisper_model
 
 
 # ── Per-format extractors ────────────────────────────────────────────────────
 
-def extract_pdf(filepath: str) -> str:
-    """Extract text from PDF. Falls back to OCR for scanned pages."""
-    doc = fitz.open(filepath)
+def extract_pdf_pages(filepath: str) -> list[tuple[int, str]]:
+    """Extract pages independently to preserve real PDF page numbers."""
     parts = []
+    ocr_pages = 0
+    with fitz.open(filepath) as doc:
+        for page_num, page in enumerate(doc, 1):
+            text = page.get_text("text").strip()
+            if len(text) <= 50:
+                ocr_pages += 1
+                if ocr_pages > OCR_MAX_PAGES:
+                    raise ValueError("PDF exceeds the OCR page limit")
+                pix = page.get_pixmap(dpi=200)
+                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                text = pytesseract.image_to_string(img).strip()
+            if text:
+                parts.append((page_num, text))
+    return parts
 
-    for page_num, page in enumerate(doc):
-        text = page.get_text("text").strip()
 
-        if len(text) > 50:
-            # Digital PDF — native text available
-            parts.append(f"[Page {page_num + 1}]\n{text}")
-        else:
-            # Scanned page — render to image and OCR
-            pix = page.get_pixmap(dpi=200)
-            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-            ocr_text = pytesseract.image_to_string(img).strip()
-            if ocr_text:
-                parts.append(f"[Page {page_num + 1} — OCR]\n{ocr_text}")
-
-    doc.close()
-    return "\n\n".join(parts)
+def extract_pdf(filepath: str) -> str:
+    return "\n\n".join(text for _, text in extract_pdf_pages(filepath))
 
 
 def extract_docx(filepath: str) -> str:
@@ -84,15 +89,16 @@ def extract_image(filepath: str) -> str:
 
 def extract_audio(filepath: str) -> str:
     """Transcribe audio. Local: Whisper offline. Cloud: Groq Whisper API."""
-    if DEPLOY_MODE == "cloud":
+    if privacy.effective_mode(DEPLOY_MODE) in (privacy.PrivacyMode.HYBRID, privacy.PrivacyMode.CLOUD):
         import httpx
 
+        privacy.authorize("https://api.groq.com/openai/v1/audio/transcriptions", "stt")
         key = os.getenv("GROQ_API_KEY", "").strip()
         if not key:
             raise RuntimeError("GROQ_API_KEY is not configured. Set it to use cloud mode.")
         with open(filepath, "rb") as f:
-            resp = httpx.post(
-                "https://api.groq.com/openai/v1/audio/transcriptions",
+            resp = privacy.guarded_request(
+                "POST", "https://api.groq.com/openai/v1/audio/transcriptions", capability="stt",
                 headers={"Authorization": f"Bearer {key}"},
                 files={"file": (Path(filepath).name, f)},
                 data={"model": "whisper-large-v3-turbo"},
@@ -162,12 +168,16 @@ def process_file(filepath: str) -> dict:
     filename = Path(filepath).name
     ext = Path(filepath).suffix.lower()
 
-    raw_text = extract_text(filepath)
-
+    pages = extract_pdf_pages(filepath) if ext == ".pdf" else [(None, extract_text(filepath))]
+    raw_text = "\n\n".join(text for _, text in pages)
     if not raw_text.strip():
-        raise ValueError(f"No text could be extracted from {filename}")
-
-    chunks = chunk_text(raw_text)
+        raise ValueError("No text could be extracted")
+    chunks = []
+    for page_number, text in pages:
+        for text_chunk in chunk_text(text):
+            index = len(chunks)
+            chunks.append({"passage_id": f"{filename}::{index}", "source": filename,
+                           "chunk_index": index, "page_number": page_number, "text": text_chunk})
 
     print(f"[Ingest] {filename} → {len(raw_text)} chars → {len(chunks)} chunks")
 
@@ -179,3 +189,15 @@ def process_file(filepath: str) -> dict:
         "chunks": chunks,
         "num_chunks": len(chunks),
     }
+
+
+def normalize_passages(chunks, filename):
+    """Accept legacy string chunks and the page-aware ingestion contract."""
+    result = []
+    for i, chunk in enumerate(chunks):
+        item = chunk if isinstance(chunk, dict) else {"text": chunk}
+        index = item.get("chunk_index", i)
+        result.append({"passage_id": item.get("passage_id") or f"{filename}::{index}",
+                       "source": filename, "chunk_index": index,
+                       "page_number": item.get("page_number"), "text": item["text"]})
+    return result

@@ -10,23 +10,23 @@ without PyTorch.
 """
 
 import json
+import privacy
 import os
 import uuid
 import threading
 import tempfile
 from functools import wraps
 from pathlib import Path
-from auth import valid_user_id, DATA_DIR
+from auth import valid_user_id
+from config import DATA_DIR, DEPLOY_MODE, EMBEDDING_DEVICE
+from ingest import normalize_passages
 
-DEPLOY_MODE = os.getenv("DEPLOY_MODE", "local").lower()
 
 # ── Local constants ───────────────────────────────────────────────────────────
-PERSIST_DIR = "./vectordb"
-COLLECTION_NAME = "rag_documents"
+PERSIST_DIR = str(DATA_DIR)
 EMBED_MODEL = "all-MiniLM-L6-v2"
 
 # ── Cloud constants ───────────────────────────────────────────────────────────
-CLOUD_STORE = "./vectordb/cloud_vectors.json"
 GEMINI_MODEL = "gemini-embedding-001"
 GEMINI_DIM = 768
 GEMINI_URL = (
@@ -49,18 +49,31 @@ def _scope(user_id, conversation_id):
     return f"{user_id}/{conversation_id}"
 
 
+def _local_embedding_function():
+    """Load cached sentence-transformer weights only, on CPU."""
+    os.environ['HF_HUB_OFFLINE'] = '1'
+    os.environ['TRANSFORMERS_OFFLINE'] = '1'
+    from sentence_transformers import SentenceTransformer
+    model = SentenceTransformer(EMBED_MODEL, device=EMBEDDING_DEVICE, local_files_only=True)
+
+    class CachedEmbeddingFunction:
+        def __call__(self, input):
+            return model.encode(input, convert_to_numpy=True).tolist()
+
+    return CachedEmbeddingFunction()
+
+
 def _get_collection(user_id, conversation_id):
     global _client
     scope = _scope(user_id, conversation_id)
     with _collection_lock:
         if scope not in _collections:
             import chromadb
-            from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
             if _client is None:
                 _client = chromadb.PersistentClient(path=PERSIST_DIR)
             _collections[scope] = _client.get_or_create_collection(
                 name=f"orag_{user_id}_{conversation_id}",
-                embedding_function=SentenceTransformerEmbeddingFunction(model_name=EMBED_MODEL, device="cpu"),
+                embedding_function=_local_embedding_function(),
                 metadata={"hnsw:space": "cosine"},
             )
         return _collections[scope]
@@ -68,11 +81,10 @@ def _get_collection(user_id, conversation_id):
 
 def _local_add(chunks, filename, file_type, overwrite=False, *, user_id, conversation_id):
     collection = _get_collection(user_id, conversation_id)
-    ids = [str(uuid.uuid4()) for _ in chunks]
-    metadatas = [
-        {"source": filename, "file_type": file_type, "chunk_index": i}
-        for i, _ in enumerate(chunks)
-    ]
+    passages = normalize_passages(chunks, filename)
+    ids = [str(uuid.uuid4()) for _ in passages]
+    metadatas = [{k: v for k, v in {**p, "file_type": file_type}.items() if k != "text" and v is not None} for p in passages]
+    chunks = [p["text"] for p in passages]
     existing = collection.get(where={"source": filename})
     if existing["ids"]:
         if not overwrite:
@@ -123,6 +135,8 @@ def _local_query(query_text, n_results=5, source_filter=None, *, user_id, conver
             "source": meta["source"],
             "file_type": meta["file_type"],
             "chunk_index": meta["chunk_index"],
+            "passage_id": meta.get("passage_id") or f"{meta['source']}::{meta['chunk_index']}",
+            "page_number": meta.get("page_number"),
             "score": round(1 - dist, 4),
         })
     return hits
@@ -192,12 +206,13 @@ def _gemini_embed(text: str, task_type: str) -> list[float]:
     import httpx
     import numpy as np
 
+    privacy.authorize(GEMINI_URL, "embeddings")
     key = os.getenv("GEMINI_API_KEY", "").strip()
     if not key:
         raise RuntimeError("GEMINI_API_KEY is not configured. Set it to use cloud mode.")
     try:
-        resp = httpx.post(
-            GEMINI_URL,
+        resp = privacy.guarded_request(
+            "POST", GEMINI_URL, capability="embeddings",
             headers={"x-goog-api-key": key},
             json={
                 "model": f"models/{GEMINI_MODEL}",
@@ -219,6 +234,39 @@ def _gemini_embed(text: str, task_type: str) -> list[float]:
     return vec.tolist()
 
 
+def _gemini_embed_batch(texts: list[str]) -> list[list[float]]:
+    """Gemini returns embeddings in request order; validate count and vectors."""
+    import httpx
+    import numpy as np
+    privacy.authorize(GEMINI_URL, "embeddings")
+    key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("GEMINI_API_KEY is not configured")
+    output = []
+    for start in range(0, len(texts), 100):
+        batch = texts[start:start + 100]
+        requests = [{"model": f"models/{GEMINI_MODEL}", "content": {"parts": [{"text": t}]},
+                     "taskType": "RETRIEVAL_DOCUMENT", "outputDimensionality": GEMINI_DIM} for t in batch]
+        try:
+            resp = privacy.guarded_request("POST", GEMINI_URL.replace(":embedContent", ":batchEmbedContents"), capability="embeddings",
+                              headers={"x-goog-api-key": key}, json={"requests": requests}, timeout=60)
+            resp.raise_for_status()
+            embeddings = resp.json()["embeddings"]
+            if len(embeddings) != len(batch):
+                raise ValueError("Embedding response count mismatch")
+            for item in embeddings:
+                vec = np.asarray(item["values"], dtype=np.float32)
+                if vec.ndim != 1 or len(vec) != GEMINI_DIM or not np.isfinite(vec).all():
+                    raise ValueError("Invalid embedding")
+                norm = float(np.linalg.norm(vec))
+                if not norm:
+                    raise ValueError("Zero embedding")
+                output.append((vec / norm).tolist())
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError("Gemini batch embedding failed") from exc
+    return output
+
+
 @_locked
 def _cloud_add(chunks, filename, file_type, overwrite=False, *, user_id, conversation_id):
     docs = _cloud_load(user_id, conversation_id)
@@ -229,15 +277,10 @@ def _cloud_add(chunks, filename, file_type, overwrite=False, *, user_id, convers
             return 0
         print(f"[VectorStore:cloud] Overwriting {filename} ({len(existing)} existing chunks)")
         docs = [d for d in docs if d["source"] != filename]
-    for i, text in enumerate(chunks):
-        docs.append({
-            "id": str(uuid.uuid4()),
-            "text": text,
-            "source": filename,
-            "file_type": file_type,
-            "chunk_index": i,
-            "embedding": _gemini_embed(text, "RETRIEVAL_DOCUMENT"),
-        })
+    passages = normalize_passages(chunks, filename)
+    embeddings = _gemini_embed_batch([p["text"] for p in passages])
+    for passage, embedding in zip(passages, embeddings):
+        docs.append({**passage, "id": str(uuid.uuid4()), "file_type": file_type, "embedding": embedding})
     _cloud_save(docs, user_id, conversation_id)
     print(f"[VectorStore:cloud] Added {len(chunks)} chunks from {filename}")
     return len(chunks)
@@ -281,6 +324,8 @@ def _cloud_query(query_text, n_results=5, source_filter=None, *, user_id, conver
             "source": d["source"],
             "file_type": d["file_type"],
             "chunk_index": d["chunk_index"],
+            "passage_id": d.get("passage_id") or f"{d['source']}::{d['chunk_index']}",
+            "page_number": d.get("page_number"),
             "score": round(score, 4),
         })
     return hits
@@ -313,28 +358,28 @@ def _cloud_stats(*, user_id, conversation_id):
 
 def add_document(chunks: list[str], filename: str, file_type: str, overwrite: bool = False, *, user_id: str, conversation_id: str) -> int:
     _scope(user_id, conversation_id)
-    fn = _cloud_add if DEPLOY_MODE == "cloud" else _local_add
+    fn = _cloud_add if privacy.effective_mode(DEPLOY_MODE) == privacy.PrivacyMode.CLOUD else _local_add
     return fn(chunks, filename, file_type, overwrite=overwrite, user_id=user_id, conversation_id=conversation_id)
 
 
 def delete_document(filename: str, *, user_id: str, conversation_id: str) -> int:
     _scope(user_id, conversation_id)
-    return (_cloud_delete if DEPLOY_MODE == "cloud" else _local_delete)(filename, user_id=user_id, conversation_id=conversation_id)
+    return (_cloud_delete if privacy.effective_mode(DEPLOY_MODE) == privacy.PrivacyMode.CLOUD else _local_delete)(filename, user_id=user_id, conversation_id=conversation_id)
 
 
 def query(query_text: str, n_results: int = 5, source_filter: str | None = None, *, user_id: str, conversation_id: str) -> list[dict]:
     _scope(user_id, conversation_id)
-    return (_cloud_query if DEPLOY_MODE == "cloud" else _local_query)(query_text, n_results=n_results, source_filter=source_filter, user_id=user_id, conversation_id=conversation_id)
+    return (_cloud_query if privacy.effective_mode(DEPLOY_MODE) == privacy.PrivacyMode.CLOUD else _local_query)(query_text, n_results=n_results, source_filter=source_filter, user_id=user_id, conversation_id=conversation_id)
 
 
 def list_documents(*, user_id: str, conversation_id: str) -> list[dict]:
     _scope(user_id, conversation_id)
-    return (_cloud_list if DEPLOY_MODE == "cloud" else _local_list)(user_id=user_id, conversation_id=conversation_id)
+    return (_cloud_list if privacy.effective_mode(DEPLOY_MODE) == privacy.PrivacyMode.CLOUD else _local_list)(user_id=user_id, conversation_id=conversation_id)
 
 
 def get_stats(*, user_id: str, conversation_id: str) -> dict:
     _scope(user_id, conversation_id)
-    return (_cloud_stats if DEPLOY_MODE == "cloud" else _local_stats)(user_id=user_id, conversation_id=conversation_id)
+    return (_cloud_stats if privacy.effective_mode(DEPLOY_MODE) == privacy.PrivacyMode.CLOUD else _local_stats)(user_id=user_id, conversation_id=conversation_id)
 
 
 def remove_scope(user_id: str, conversation_id: str):
@@ -346,3 +391,72 @@ def remove_scope(user_id: str, conversation_id: str):
                 _client.delete_collection(f"orag_{user_id}_{conversation_id}")
             except Exception:
                 pass
+
+
+def get_passages(passage_ids, *, user_id: str, conversation_id: str) -> list[dict]:
+    """Resolve untrusted passage IDs against the caller's own stored documents.
+
+    Scores are intentionally absent: historical client-supplied scores cannot be
+    authenticated. Legacy records use the same source::chunk_index fallback.
+    """
+    _scope(user_id, conversation_id)
+    wanted = set(passage_ids)
+    if not wanted:
+        return []
+    if privacy.effective_mode(DEPLOY_MODE) == privacy.PrivacyMode.CLOUD:
+        with _cloud_lock:
+            records = _cloud_load(user_id, conversation_id)
+    else:
+        result = _get_collection(user_id, conversation_id).get(include=["documents", "metadatas"])
+        records = [{**(meta or {}), "text": text} for text, meta in zip(result["documents"], result["metadatas"])]
+    hits = []
+    for doc in records:
+        if not all(key in doc for key in ("source", "chunk_index", "text")):
+            continue
+        pid = doc.get("passage_id") or f"{doc['source']}::{doc['chunk_index']}"
+        if pid in wanted:
+            hits.append({"passage_id": pid, "source": doc["source"], "chunk_index": doc["chunk_index"],
+                         "page_number": doc.get("page_number"), "text": doc["text"]})
+    return hits
+
+
+def representative_passages(*, user_id: str, conversation_id: str, max_documents: int = 12, per_document: int = 3):
+    """Return evenly spaced passages by source, plus whether sampling truncated data."""
+    _scope(user_id, conversation_id)
+    documents = sorted(list_documents(user_id=user_id, conversation_id=conversation_id), key=lambda d: d['filename'])
+    truncated = len(documents) > max_documents
+    docs = documents[:max_documents]
+    passages = []
+    if privacy.effective_mode(DEPLOY_MODE) == privacy.PrivacyMode.CLOUD:
+        with _cloud_lock:
+            records = _cloud_load(user_id, conversation_id)
+        by_source = {}
+        for record in records:
+            by_source.setdefault(record.get('source'), []).append(record)
+        for doc in docs:
+            rows = sorted(by_source.get(doc['filename'], []), key=lambda r: r.get('chunk_index', 0))
+            truncated |= len(rows) > per_document
+            positions = sorted({round(i * (len(rows) - 1) / max(1, min(per_document, len(rows)) - 1)) for i in range(min(per_document, len(rows)))})
+            for pos in positions:
+                row = rows[pos]
+                idx = row.get('chunk_index', pos)
+                passages.append({'passage_id': row.get('passage_id') or f"{doc['filename']}::{idx}",
+                                 'source': doc['filename'], 'chunk_index': idx,
+                                 'page_number': row.get('page_number'), 'text': row['text']})
+    else:
+        collection = _get_collection(user_id, conversation_id)
+        for doc in docs:
+            count = doc.get('chunks', 0)
+            truncated |= count > per_document
+            positions = sorted({round(i * (count - 1) / max(1, min(per_document, count) - 1)) for i in range(min(per_document, count))})
+            for pos in positions:
+                data = collection.get(where={'source': doc['filename']}, limit=1, offset=pos,
+                                      include=['documents', 'metadatas'])
+                if not data['documents']:
+                    continue
+                text, meta = data['documents'][0], data['metadatas'][0]
+                idx = meta.get('chunk_index', pos)
+                passages.append({'passage_id': meta.get('passage_id') or f"{doc['filename']}::{idx}",
+                                 'source': doc['filename'], 'chunk_index': idx,
+                                 'page_number': meta.get('page_number'), 'text': text})
+    return passages, truncated

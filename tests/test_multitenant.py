@@ -19,8 +19,10 @@ def test_conversation_scoped_upload_query_clear_delete(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "DEPLOY_MODE", "cloud")
     monkeypatch.setattr(retrieval, "DEPLOY_MODE", "cloud")
     monkeypatch.setattr(api, "UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(bm25_index, "DATA_DIR", data_dir)
     bm25_index._indexes.clear()
     monkeypatch.setattr(vectorstore, "_gemini_embed", lambda text, task_type: [1.0, 0.0])
+    monkeypatch.setattr(vectorstore, "_gemini_embed_batch", lambda texts: [[1.0, 0.0] for _ in texts])
     monkeypatch.setattr(api.ingest, "process_file", lambda path: {
         "chunks": [f"unique content from {Path(path).name}"], "filename": Path(path).name,
         "file_type": "PDF", "num_chunks": 1,
@@ -40,7 +42,7 @@ def test_conversation_scoped_upload_query_clear_delete(tmp_path, monkeypatch):
     conv1 = client.post("/orag-api/conversations", json={"title":"Chat one"}).json()["id"]
     conv2 = client.post("/orag-api/conversations", json={"title":"Chat two"}).json()["id"]
     for cid, filename in ((conv1, "doc1.pdf"), (conv2, "doc2.pdf")):
-        res = client.post("/orag-api/upload", data={"conversation_id":cid}, files={"file": (filename, io.BytesIO(b"fake pdf"), "application/pdf")})
+        res = client.post("/orag-api/upload", data={"conversation_id":cid}, files={"file": (filename, io.BytesIO(b"%PDF-1.4 fake pdf"), "application/pdf")})
         assert res.status_code == 200, res.text
     assert [d["filename"] for d in client.get("/orag-api/documents", params={"conversation_id":conv1}).json()] == ["doc1.pdf"]
     assert [d["filename"] for d in client.get("/orag-api/documents", params={"conversation_id":conv2}).json()] == ["doc2.pdf"]
