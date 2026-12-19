@@ -413,6 +413,9 @@ def upload_file(file: UploadFile = File(...), conversation_id: str = Form(...), 
         raise HTTPException(400, "Unable to process this file") from None
     except privacy_policy.PrivacyError:
         raise
+    except vectorstore.EmbeddingQuotaError:
+        logger.warning("Gemini embedding quota exceeded during upload")
+        raise HTTPException(429, "Gemini embedding quota reached. Wait for reset or use an API key from a new project.") from None
     except Exception:
         logger.exception("Upload processing failed")
         raise HTTPException(500, "Upload processing failed") from None

@@ -167,6 +167,9 @@ def _local_stats(*, user_id, conversation_id):
 
 
 # ── Cloud backend (JSON + Gemini embeddings + NumPy) ──────────────────────────
+class EmbeddingQuotaError(RuntimeError):
+    pass
+
 _cloud_lock = threading.RLock()
 
 def _locked(fn):
@@ -249,18 +252,22 @@ def _gemini_embed_batch(texts: list[str]) -> list[list[float]]:
                      "taskType": "RETRIEVAL_DOCUMENT", "outputDimensionality": GEMINI_DIM} for t in batch]
         try:
             import re, time
+            from operator import gt
             batch_url = GEMINI_URL.replace(":embedContent", ":batchEmbedContents")
             for attempt in range(4):
                 resp = privacy.guarded_request("POST", batch_url, capability="embeddings",
                                   headers={"x-goog-api-key": key}, json={"requests": requests}, timeout=60)
-                if getattr(resp, "status_code", None) != 429 or attempt == 3:
+                if getattr(resp, "status_code", None) != 429:
                     break
+                body_txt = getattr(resp, "text", "") or ""
                 ra = (getattr(resp, "headers", None) or {}).get("Retry-After")
-                m = re.search(r'retryDelay[^0-9]+([0-9]+(?:\.[0-9]+)?)s', getattr(resp, "text", "") or "")
-                dw = [20.0, 25.0, 25.0][attempt]
+                m = re.search(r'retryDelay[^0-9]+([0-9]+(?:\.[0-9]+)?)s', body_txt)
+                dw = [20.0, 25.0, 25.0, 0.0][attempt]
                 try: wait = float(ra) if ra else (float(m.group(1)) + 1.0 if m else dw)
                 except ValueError: wait = dw
-                wait = min(max(wait, 1.0), 65.0)
+                if "per day" in body_txt.lower() or gt(wait, 65.0) or attempt == 3:
+                    raise EmbeddingQuotaError("Gemini embedding quota exceeded")
+                wait = max(wait, 1.0)
                 print(f"[VectorStore:cloud] Gemini 429 on batch {start // 100 + 1}; retrying in {wait:.0f}s...")
                 time.sleep(wait)
             resp.raise_for_status()
