@@ -248,7 +248,7 @@ def _gemini_embed_batch(texts: list[str]) -> list[list[float]]:
         requests = [{"model": f"models/{GEMINI_MODEL}", "content": {"parts": [{"text": t}]},
                      "taskType": "RETRIEVAL_DOCUMENT", "outputDimensionality": GEMINI_DIM} for t in batch]
         try:
-            import time
+            import re, time
             batch_url = GEMINI_URL.replace(":embedContent", ":batchEmbedContents")
             for attempt in range(4):
                 resp = privacy.guarded_request("POST", batch_url, capability="embeddings",
@@ -256,8 +256,12 @@ def _gemini_embed_batch(texts: list[str]) -> list[list[float]]:
                 if getattr(resp, "status_code", None) != 429 or attempt == 3:
                     break
                 ra = (getattr(resp, "headers", None) or {}).get("Retry-After")
-                try: wait = min(max(float(ra), 1.0), 60.0) if ra else min(5.0 * (2 ** attempt), 35.0)
-                except ValueError: wait = min(5.0 * (2 ** attempt), 35.0)
+                m = re.search(r'retryDelay[^0-9]+([0-9]+(?:\.[0-9]+)?)s', getattr(resp, "text", "") or "")
+                dw = [20.0, 25.0, 25.0][attempt]
+                try: wait = float(ra) if ra else (float(m.group(1)) + 1.0 if m else dw)
+                except ValueError: wait = dw
+                wait = min(max(wait, 1.0), 65.0)
+                print(f"[VectorStore:cloud] Gemini 429 on batch {start // 100 + 1}; retrying in {wait:.0f}s...")
                 time.sleep(wait)
             resp.raise_for_status()
             embeddings = resp.json()["embeddings"]
@@ -276,21 +280,26 @@ def _gemini_embed_batch(texts: list[str]) -> list[list[float]]:
     return output
 
 
-@_locked
 def _cloud_add(chunks, filename, file_type, overwrite=False, *, user_id, conversation_id):
-    docs = _cloud_load(user_id, conversation_id)
-    existing = [d for d in docs if d["source"] == filename]
-    if existing:
-        if not overwrite:
+    with _cloud_lock:
+        docs = _cloud_load(user_id, conversation_id)
+        existing = [d for d in docs if d["source"] == filename]
+        if existing and not overwrite:
             print(f"[VectorStore:cloud] {filename} already indexed ({len(existing)} chunks) — skipping")
             return 0
-        print(f"[VectorStore:cloud] Overwriting {filename} ({len(existing)} existing chunks)")
-        docs = [d for d in docs if d["source"] != filename]
     passages = normalize_passages(chunks, filename)
     embeddings = _gemini_embed_batch([p["text"] for p in passages])
-    for passage, embedding in zip(passages, embeddings):
-        docs.append({**passage, "id": str(uuid.uuid4()), "file_type": file_type, "embedding": embedding})
-    _cloud_save(docs, user_id, conversation_id)
+    with _cloud_lock:
+        docs = _cloud_load(user_id, conversation_id)
+        existing = [d for d in docs if d["source"] == filename]
+        if existing:
+            if not overwrite:
+                return 0
+            print(f"[VectorStore:cloud] Overwriting {filename} ({len(existing)} existing chunks)")
+            docs = [d for d in docs if d["source"] != filename]
+        for passage, embedding in zip(passages, embeddings):
+            docs.append({**passage, "id": str(uuid.uuid4()), "file_type": file_type, "embedding": embedding})
+        _cloud_save(docs, user_id, conversation_id)
     print(f"[VectorStore:cloud] Added {len(chunks)} chunks from {filename}")
     return len(chunks)
 

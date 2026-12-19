@@ -150,8 +150,7 @@ class PrivacyModeRequest(BaseModel):
 
 @app.get('/privacy/status')
 def get_privacy_status(current_user: dict = Depends(get_current_user)):
-    with auth.user_lock(current_user['id']):
-        return privacy_policy.status(current_user['id'])
+    return privacy_policy.status(current_user['id'])
 
 
 @app.put('/privacy/mode')
@@ -748,7 +747,6 @@ def get_knowledge_graph_entity(entity_id: str, conversation_id: str = Query(...)
 # ── Document management ───────────────────────────────────────────────────────
 
 @app.get("/documents")
-@synchronized
 def list_documents(conversation_id: str | None = Query(None), current_user: dict = Depends(get_current_user)):
     uid = current_user["id"]
     titles = auth.conversation_titles(uid)
