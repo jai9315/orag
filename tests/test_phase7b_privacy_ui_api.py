@@ -103,7 +103,7 @@ def test_frontend_escaping_labels_and_local_assets():
     let html=privacyView({mode:'CLOUD',server_default_mode:bad,capabilities:{},indexed_documents:{},execution_map:{llm:{location:'external',provider:bad}},audit_log:[{created_at:1,action:bad,provider:bad,mode:bad}]});
     if(html.includes(bad)||!html.includes('&lt;img')) throw Error('unsafe html');
     for(const s of [{mode:'CLOUD',external_processing_active:true},{mode:'HYBRID',external_processing_active:true}]) if(processingLabel(s).toLowerCase().includes('offline')) throw Error('misleading');'''
-    subprocess.run(['node','--experimental-default-type=module','-e',script],cwd=root,check=True)
+    subprocess.run(['node','--input-type=module','-e',script],cwd=root,check=True)
 
 
 def test_cloud_import_does_not_import_torch():

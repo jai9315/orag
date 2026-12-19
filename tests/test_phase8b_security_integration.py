@@ -209,4 +209,4 @@ const x='<img src=x onerror=alert(1)>', conv=[{id:x,t:x}];
 const outputs=[citeText(x,0,0),evidenceView({error:x},conv,''),contradictionsView({contradictions:[{topic:x,created_at:0}]}),investigationView({error:x},conv,''),retrievalLabView({error:x},conv,''),graphView({error:x},conv,''),privacyView({server_default_mode:x})];
 for(const out of outputs) if(out.includes(x)||!out.includes('&lt;img')) throw Error('unsafe or missing rendering');
 '''
-    subprocess.run(['node','--experimental-default-type=module','--input-type=module','-e',script],check=True,timeout=20)
+    subprocess.run(['node','--input-type=module','-e',script],check=True,timeout=20)

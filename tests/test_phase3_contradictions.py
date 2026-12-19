@@ -192,7 +192,7 @@ def test_view_escapes_untrusted():
     const x='<img src=x onerror=alert(1)>';
     const state={contradictions:[{topic:x,created_at:0,conversation_id:'a',summary:{},limitations:[x],grouped_conflicts:[{topic_label:x,conflicts:[{conflict_type:x,description:x,explanation:x,sides:[{claim:x,evidence:[{passage_id:x,source:x,quote:x}]}]}]}]}],inspect:{passage:{source:x,text:x},quote:x}};
     const html=contradictionsView(state);if(html.includes(x)||!html.includes('&lt;img'))throw Error('unescaped');'''
-    subprocess.run([node,'--experimental-default-type=module','-e',script],check=True)
+    subprocess.run([node,'--input-type=module','-e',script],check=True)
 
 
 def test_candidate_pair_cap_and_model_batch_bound(monkeypatch):

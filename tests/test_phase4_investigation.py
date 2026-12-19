@@ -161,7 +161,7 @@ def test_view_escapes_untrusted():
     const report={executive_summary:findings,individual_document_findings:[{source:x,findings,methodologies:x,limitations:x}],references:[citation],limitations:[x]};
     const state={cid:'a',runs:[{investigation_id:'b',question:x,status:x}],selected:{question:x,status:x,stage_label:x,progress:0,sub_questions:[x],report},inspect:{passage:{source:x,text:x},quote:x}};
     const html=investigationView(state,[{id:'a',t:x}],'a');if(html.includes(x)||!html.includes('&lt;img'))throw Error('unescaped');'''
-    subprocess.run([node,'--experimental-default-type=module','-e',script],check=True)
+    subprocess.run([node,'--input-type=module','-e',script],check=True)
 
 
 def test_options_bounds_and_worker_failure(env,monkeypatch):

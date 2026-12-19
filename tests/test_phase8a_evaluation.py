@@ -171,7 +171,7 @@ def test_benchmark_frontend_safe_rendering_and_shared_consent():
       const empty=retrievalLabView({},[],null,{}, {tab:'bench',runs:[],options:{configs:[],top_k:5,max_queries:5}},{});
       if(empty.includes('0.750')||empty.includes('<table'))throw Error('invented benchmark');
     '''
-    subprocess.run(['node','--experimental-default-type=module','-e',script],cwd=root,check=True)
+    subprocess.run(['node','--input-type=module','-e',script],cwd=root,check=True)
 
 
 def test_benchmark_frontend_requests_selection_and_copy():
@@ -202,4 +202,4 @@ def test_benchmark_frontend_requests_selection_and_copy():
       await click('[data-benchmark-copy]');
       if(copied!=='persisted report'||state.benchmark.selected.evaluation_id!=='run-a')throw Error('selection/copy broken');
     '''
-    subprocess.run(['node','--experimental-default-type=module','-e',script],cwd=root,check=True)
+    subprocess.run(['node','--input-type=module','-e',script],cwd=root,check=True)

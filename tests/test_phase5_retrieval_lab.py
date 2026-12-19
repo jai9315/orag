@@ -145,7 +145,7 @@ def test_view_escapes_untrusted():
     const x='<img src=x onerror=alert(1)>'; const row={passage_id:x,source:x,snippet:x,selection_explanation:[x]};
     const state={cid:'a',docs:[{filename:x}],verifications:[{id:x,question:x}],trace:{query:x,query_interpretation:{raw_query:x,bm25_terms:[x],searched_documents:[x]},stages_executed:{vector:{status:x,reason:x}},passage_traces:[row]},mapping:[{claim:x,verdict:x,explanation:x,passage_ids:[x]}],inspect:{passage:{source:x,text:x}}};
     const h=retrievalLabView(state,[{id:'a',t:x}],'a',{});if(h.includes(x)||!h.includes('&lt;img'))throw Error('unescaped');'''
-    subprocess.run([node,'--experimental-default-type=module','-e',script],check=True)
+    subprocess.run([node,'--input-type=module','-e',script],check=True)
 
 
 def test_hybrid_semantics_same_as_trace(pipeline,monkeypatch):

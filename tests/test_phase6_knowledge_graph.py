@@ -156,7 +156,7 @@ def test_graph_view_escapes_untrusted():
     script='''import {graphView} from './static/js/views/graph.js';const x='<img src=x onerror=alert(1)>';
     const state={cid:'a',filters:{query:x},payload:{built:true,nodes:[{entity_id:'x',name:x}],limitations:[x],stats:{}},detail:{entity:{name:x,type:x,aliases:[x],supporting_documents:[x],relationships:[{source_entity_id:'x',target_entity_id:x,relation:x}],supporting_passages:[{source:x,quote:x,snippet:x}]}}};
     const h=graphView(state,[{id:'a',t:x}],'a');if(h.includes(x)||!h.includes('&lt;img'))throw Error('unescaped');'''
-    subprocess.run([node,'--experimental-default-type=module','-e',script],check=True)
+    subprocess.run([node,'--input-type=module','-e',script],check=True)
 
 
 def test_atomic_write_does_not_replace_existing_on_failure(env,monkeypatch):

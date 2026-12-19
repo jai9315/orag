@@ -224,7 +224,7 @@ def test_evidence_view_escapes_untrusted_text():
     const html=evidenceView({cid:'a',runs:[{question:bad,created_at:0,summary:{},claims:[{claim:bad,verdict:'SUPPORTED',explanation:bad,evidence:[{source:bad,quote:bad,retrieval_scores:{}}]}]}]},[{id:'a',t:bad}],'a');
     if(html.includes(bad)||!html.includes('&lt;img')) throw Error('unescaped data');
     '''
-    subprocess.run([node, '--experimental-default-type=module', '-e', script], check=True)
+    subprocess.run([node, '--input-type=module', '-e', script], check=True)
 
 
 def test_json_provider_contracts(monkeypatch):
@@ -267,4 +267,4 @@ def test_phase1_frontend_regressions():
         const html = citeText('`[1]` and [1]', 0, 1);
         if (!html.includes('<code>[1]</code>') || /<code>[^<]*<button/.test(html)) throw Error(html);
         '''
-        subprocess.run([node, '--experimental-default-type=module', '-e', script], check=True)
+        subprocess.run([node, '--input-type=module', '-e', script], check=True)
