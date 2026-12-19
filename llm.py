@@ -316,13 +316,23 @@ def generate_json(system: str, data: str) -> str:
                 "temperature": 0, "max_tokens": 4096}
         if "gpt-oss" in GROQ_MODEL.lower():
             body["reasoning_effort"] = "low"
-        response = privacy.guarded_request("POST", GROQ_BASE, capability="llm", headers={"Authorization": f"Bearer {key}"},
-                              json=body, timeout=120)
+        def _post(payload):
+            import time
+            for attempt in range(4):
+                r = privacy.guarded_request("POST", GROQ_BASE, capability="llm", headers={"Authorization": f"Bearer {key}"},
+                                            json=payload, timeout=120)
+                if getattr(r, "status_code", None) != 429 or attempt == 3:
+                    return r
+                ra = (getattr(r, "headers", None) or {}).get("Retry-After")
+                try: wait = min(max(float(ra), 1.0), 25.0) if ra else min(5.0 * (attempt + 1), 20.0)
+                except ValueError: wait = min(5.0 * (attempt + 1), 20.0)
+                time.sleep(wait)
+            return r
+        response = _post(body)
         if getattr(response, "status_code", None) == 400 and "json_validate_failed" in getattr(response, "text", ""):
             fb = {k: v for k, v in body.items() if k != "response_format"}
             fb["max_tokens"] = 6144
-            response = privacy.guarded_request("POST", GROQ_BASE, capability="llm", headers={"Authorization": f"Bearer {key}"},
-                                  json=fb, timeout=120)
+            response = _post(fb)
         response.raise_for_status()
         content = (response.json()["choices"][0]["message"].get("content") or "").strip()
         if content.startswith("```"): content = "\n".join(l for l in content.splitlines() if not l.strip().startswith("```")).strip()
