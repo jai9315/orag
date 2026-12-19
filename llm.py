@@ -98,20 +98,23 @@ def _generate_cloud(messages: list[dict], model: str) -> str:
     key = os.getenv("GROQ_API_KEY", "").strip()
     if not key:
         return "GROQ_API_KEY is not configured. Set it in the environment to use cloud mode."
+    body = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0.1,
+        "max_tokens": 2048,
+        "top_p": 0.9,
+    }
+    if "gpt-oss" in model.lower():
+        body["reasoning_effort"] = "low"
     resp = privacy.guarded_request(
         "POST", GROQ_BASE, capability="llm",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-        json={
-            "model": model,
-            "messages": messages,
-            "temperature": 0.1,
-            "max_tokens": 512,
-            "top_p": 0.9,
-        },
+        json=body,
         timeout=120,
     )
     resp.raise_for_status()
-    return resp.json()["choices"][0]["message"]["content"].strip()
+    return (resp.json()["choices"][0]["message"].get("content") or "").strip()
 
 
 # ── Main generation (multi-turn) ──────────────────────────────────────────────
